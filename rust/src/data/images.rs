@@ -45,8 +45,9 @@ pub fn image_files(folder: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
 /// the way `read_frames` returns `fps / stride`.
 ///
 /// Video files decode through [`crate::data::video`] (ffmpeg), as `cv2.VideoCapture` does in
-/// Python, and come back as the grey level of their BGR frames. `.npy` frames are a Rust-only
-/// addition, since a `.npy` is what `data/behavior_sets.py:save_session` and the fixture dumps write.
+/// Python, and come back as the grey level of their BGR frames. `.npy` frames (one 2-D image per
+/// file) are what `data/behavior_sets.py:save_session` and the fixture dumps write
+/// (`frames.py:imread` reads them the same way).
 pub fn read_frames(
     path: impl AsRef<Path>,
     max_frames: Option<usize>,

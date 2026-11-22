@@ -25,6 +25,7 @@
 
 pub mod calibration;
 pub mod camera;
+pub mod cups;
 pub mod dense;
 pub mod drift;
 pub mod fusion;

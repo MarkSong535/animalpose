@@ -10,4 +10,9 @@
 
 pub mod behavior;
 pub mod benchmark;
+pub mod blur;
+pub mod crim13;
+pub mod loao;
 pub mod metrics;
+pub mod mirror;
+pub mod rat7m;

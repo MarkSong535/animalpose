@@ -18,9 +18,7 @@ use crate::data::images::{read_frames, read_gray};
 pub const IMAGE_EXT: [&str; 6] = [".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"];
 
 /// `frames.py:VIDEO_EXT`.
-pub const VIDEO_EXT: [&str; 8] = [
-    ".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv",
-];
+pub use crate::data::video::VIDEO_EXT;
 
 /// `zlib.crc32` (the IEEE polynomial, reflected, initial and final XOR `0xFFFFFFFF`).
 pub fn crc32(bytes: &[u8]) -> u32 {

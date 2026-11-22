@@ -4,6 +4,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
+import pytest
 import yaml
 
 from animalpose.config import load_config, pipeline_schema
@@ -109,3 +110,39 @@ def test_drift_can_be_switched_off_from_a_config(tmp_path):
     child.write_text(f"extends: {ROOT / 'configs/pipeline.yaml'}\ndrift:\n  enabled: false\n")
     cfg = load_config(child, ["drift.huber=2.0"], pipeline_schema())
     assert DriftConfig(**cfg["drift"]) == DriftConfig(enabled=False, huber=2.0)
+
+
+def test_pictures_that_cannot_be_compared_leave_the_camera_alone(tmp_path):
+    cam = camera()
+    refs = References.beside(tmp_path / "rig.json")
+    refs.save("top", np.zeros((120, 160)))  # an old reference of another size
+    cams, entries = correct([cam], [picture(cam)], refs)
+    assert entries[0].status == "skipped" and cams[0] is cam
+    assert entries[0].note == "the reference is 160×120; delete it to take a new one"
+    refs.save("top", np.full((240, 320), 128.0))  # a featureless reference
+    cams, entries = correct([cam], [np.full((240, 320), 128.0)], refs)
+    assert entries[0].status == "unchanged" and entries[0].note == "the pictures share too little to compare"
+    assert entries[0].line() == "top unchanged (the pictures share too little to compare)"
+    assert register(cam, np.zeros((240, 320)), np.zeros((120, 160))) is None
+
+
+def test_a_correction_that_does_not_help_is_not_taken(tmp_path):
+    cam = camera()
+    refs = References.beside(tmp_path / "rig.json")
+    refs.save("top", picture(cam))
+    rng = np.random.default_rng(0)
+    noise = rng.uniform(0, 255, (240, 320))  # nothing in common with the reference
+    cams, entries = correct([cam], [noise], refs, DriftConfig(iterations=0))
+    assert cams[0] is cam and entries[0].status == "unchanged"
+    assert entries[0].note == "correcting did not improve the agreement"
+
+
+def test_unreadable_or_unwritable_references_are_errors(tmp_path):
+    refs = References(tmp_path / "refs")
+    refs.dir.mkdir()
+    refs.path("top").write_text("not a png")
+    with pytest.raises(OSError, match="cannot read"):
+        refs.load("top")
+    blocked = References(tmp_path / "refs" / "top.png")  # a file where the folder should be
+    with pytest.raises(OSError):
+        blocked.save("top", np.zeros((4, 4)))

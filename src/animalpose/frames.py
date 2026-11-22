@@ -17,7 +17,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-IMAGE_EXT = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"}
+# `.npy`: one 2-D image (or a 1 x H x W stack) per file, as `data/behavior_sets.py:save_session` and
+# the fixture dumps write them (`data/images.rs:read_npy_gray`).
+IMAGE_EXT = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp", ".npy"}
 
 
 def _timestamp(name: str) -> float | None:
@@ -41,6 +43,23 @@ def estimate_fps(files: list[Path]) -> float | None:
     return float(1.0 / np.median(d)) if len(d) else None
 
 
+def imread(path: str | Path) -> np.ndarray | None:
+    """One frame file as stored (``cv2.IMREAD_UNCHANGED``); a ``.npy`` holds one 2-D image, or a
+    1 x H x W stack. ``None`` when it cannot be read."""
+    path = Path(path)
+    if path.suffix.lower() == ".npy":
+        try:
+            a = np.load(path, allow_pickle=False)
+        except (OSError, ValueError):
+            return None
+        if a.ndim == 3 and a.shape[0] == 1:
+            a = a[0]
+        if a.ndim != 2:
+            raise ValueError(f"{path} has shape {a.shape}; frame stacks need one 2-D image")
+        return a
+    return cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+
+
 def to_bgr8(img: np.ndarray, lo: float | None = None, hi: float | None = None) -> np.ndarray:
     if img.dtype != np.uint8:
         lo = float(img.min()) if lo is None else lo
@@ -57,10 +76,10 @@ def read_frames(path: str | Path, max_frames: int | None = None, stride: int = 1
     """``(frames, fps)`` from a video file or an image folder; ``fps`` is None when unknown."""
     path = Path(path)
     frames: list[np.ndarray] = []
-    if path.is_dir():
-        files = image_files(path)[::stride][:max_frames]
+    if path.is_dir() or path.suffix.lower() in IMAGE_EXT:
+        files = (image_files(path) if path.is_dir() else [path])[::stride][:max_frames]
         fps = estimate_fps(files)
-        raw = [cv2.imread(str(p), cv2.IMREAD_UNCHANGED) for p in files]
+        raw = [imread(p) for p in files]
         raw = [r for r in raw if r is not None]
         lo = hi = None
         if raw and raw[0].dtype != np.uint8:  # one intensity range for the whole sequence
@@ -84,7 +103,7 @@ def read_frames(path: str | Path, max_frames: int | None = None, stride: int = 1
 
 # ----------------------------------------------------------------------------- unlabeled collections
 
-VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv"}
+VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv", ".webm", ".ogv"}
 
 
 @dataclass
@@ -106,7 +125,7 @@ class Source:
         out = []
         if self.kind == "images":
             for i in indices:
-                img = cv2.imread(str(self.files[i]), cv2.IMREAD_UNCHANGED)
+                img = imread(self.files[i])
                 if img is not None:
                     out.append((int(i), to_bgr8(img)))
             return out
@@ -142,9 +161,13 @@ def is_held_out(source: Source, root: str | Path, every: int = 5) -> bool:
 
 
 def open_source(path: str | Path) -> Source:
-    """A video file or an image folder as a :class:`Source`."""
+    """A video file, an image folder or one image file (e.g. a ``.npy``) as a :class:`Source`."""
     path = Path(path)
-    return Source(path, "images", image_files(path)) if path.is_dir() else Source(path, "video")
+    if path.is_dir():
+        return Source(path, "images", image_files(path))
+    if path.suffix.lower() in IMAGE_EXT:
+        return Source(path, "images", [path])
+    return Source(path, "video")
 
 
 def iter_frames(path: str | Path, max_frames: int | None = None):

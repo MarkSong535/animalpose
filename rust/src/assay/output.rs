@@ -21,12 +21,13 @@ use anyhow::{Context as _, Result};
 use serde_json::{json, Value};
 
 use super::arena::{
-    arena_mask, find_arena, floor_from_mask, median_u8, render, Layout, Pt, Shape, METHOD,
+    arena_mask, find_arena, floor_from_mask, median_u8, render, Floor, Layout, Pt, Shape, METHOD,
 };
 use super::arena_model::{self, ArenaModel};
 use super::config::AssayConfig;
 use super::features::{self, Features};
 use super::input::{self, Input};
+use super::learned;
 use super::maze;
 use super::modules::{self, Column, Context, Module};
 use super::motion;
@@ -136,6 +137,15 @@ fn key(dir: &Path, opts: &Options) -> Result<Value> {
     let mut models = serde_json::Map::new();
     for (kind, path) in &opts.models {
         models.insert(kind.clone(), json!(sha256_cached(path).ok()));
+    }
+    // The learned classifier: its file, or the built-in model.
+    let learned = &opts.config["assay"]["learned"];
+    if learned["enabled"] != json!(false) || learned["export"] == json!(true) {
+        let sha = match learned["model"].as_str() {
+            Some(path) => sha256_cached(Path::new(path)).ok(),
+            None => Some(sha256_bytes(learned::BUILT_IN.as_bytes())),
+        };
+        models.insert("learned".into(), json!(sha));
     }
     let config = serde_json::to_vec(&opts.config)?;
     Ok(json!({
@@ -395,6 +405,64 @@ pub fn run_dir(dir: &Path, cfg: &AssayConfig, opts: &Options) -> Result<Report> 
         input.top_video = opts.video.map(Path::to_path_buf);
     }
     let mut notes = Vec::new();
+    // Which cups hold an animal, from the side view, when there is one.
+    if let (Some(video), Some(side), false) = (
+        input.side_video.clone(),
+        input.rig.as_ref().and_then(|r| r.side.clone()),
+        cfg.cups.is_empty(),
+    ) {
+        match motion::sample(&video, cfg.cage.frames) {
+            Ok(frames) => {
+                let states = super::cage::occupancy(&frames, &side, &cfg.cups, &cfg.cage);
+                notes.push(format!(
+                    "cups (side view): {}",
+                    cfg.cups
+                        .iter()
+                        .zip(&states)
+                        .map(|(c, s)| format!(
+                            "{} {} (dark {:.2})",
+                            c.name,
+                            if s.occupied { "occupied" } else { "empty" },
+                            s.dark
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                input.cups = Some(states);
+            }
+            Err(e) => notes.push(format!(
+                "cups: cannot read the side video {} ({e:#}); occupancy from the tracks",
+                video.display()
+            )),
+        }
+    }
+    let mut layout = None;
+    // Top view only, with cups: the test animal is whichever animal is outside the cups.
+    if !cfg.cups.is_empty() && input.world.is_none() && input.top.is_some() {
+        let floor = match &input.rig {
+            Some(rig) => Floor::from_camera(&rig.top, cfg.arena.width, 0.0).ok(),
+            None => {
+                layout = layout_for("floor", &input, cfg, opts, &mut notes)?;
+                layout
+                    .as_ref()
+                    .filter(|l| l.floor.len() == 4)
+                    .and_then(|l| Floor::from_corners(&l.floor).ok())
+            }
+        };
+        if let Some(floor) = floor {
+            let width = cfg.arena.width;
+            let switches = input::free_animal(&mut input, |p| {
+                let uv = floor.uv(p);
+                let b = [uv[0] - 0.5, (uv[1] - 0.5) * width];
+                cfg.cups
+                    .iter()
+                    .any(|c| (b[0] - c.center[0]).hypot(b[1] - c.center[1]) < c.radius * 1.15)
+            });
+            notes.push(format!(
+                "test animal: the animal outside the cups in each frame ({switches} track changes joined)"
+            ));
+        }
+    }
     let pose = features::pose(&input, cfg)?;
     if input.world.is_some() && !pose.dims3 {
         notes.push(format!(
@@ -422,7 +490,6 @@ pub fn run_dir(dir: &Path, cfg: &AssayConfig, opts: &Options) -> Result<Report> 
             feats.motion = m;
         }
     }
-    let mut layout = None;
     for m in &modules {
         let Some(kind) = m.needs_layout() else {
             continue;
@@ -435,13 +502,66 @@ pub fn run_dir(dir: &Path, cfg: &AssayConfig, opts: &Options) -> Result<Report> 
             layout = layout_for(kind, &input, cfg, opts, &mut notes)?;
         }
     }
-    let ctx = Context {
+    let mut ctx = Context {
         input: &input,
         cfg,
         pose: &pose,
         features: &feats,
         layout: layout.as_ref(),
+        learned: None,
     };
+    // The learned classifier, for the free animal of the three-chamber box.
+    let wants = cfg.runs("social") || cfg.runs("grooming");
+    let learned = if !cfg.cups.is_empty() && wants && (cfg.learned.enabled || cfg.learned.export) {
+        // The top view's 2D pose of the same animal, when the assay's pose is 3D.
+        let top_only = AssayConfig {
+            min_valid3d: f64::INFINITY,
+            ..cfg.clone()
+        };
+        let top_pose = if pose.dims3 && input.top.is_some() {
+            Some(features::pose(&input, &top_only)?)
+        } else {
+            None
+        };
+        let top_feats = match &top_pose {
+            Some(p) => Some(features::compute(p, &input.names, cfg, input.fps)?),
+            None => None,
+        };
+        let top_ctx = top_pose
+            .as_ref()
+            .zip(top_feats.as_ref())
+            .map(|(p, f)| Context {
+                input: &input,
+                cfg,
+                pose: p,
+                features: f,
+                layout: layout.as_ref(),
+                learned: None,
+            });
+        let (l, export) = learned::run(&ctx, top_ctx.as_ref(), cfg.learned.export)?;
+        if let Some((names, rows)) = export {
+            let mut text = format!("frame,{}\n", names.join(","));
+            for (t, row) in rows.iter().enumerate() {
+                text.push_str(&t.to_string());
+                for v in row {
+                    text.push(',');
+                    if v.is_finite() {
+                        text.push_str(&format!("{v:.5}"));
+                    }
+                }
+                text.push('\n');
+            }
+            write_atomic(&staging.join("learned_features.csv"), text.as_bytes())?;
+        }
+        cfg.learned.enabled.then_some(l)
+    } else {
+        None
+    };
+    if let Some(l) = &learned {
+        notes.extend(l.notes.iter().cloned());
+    }
+    ctx.learned = learned.as_ref();
+    let ctx = ctx;
     let mut columns: Vec<Column> = Vec::new();
     let mut states: Vec<(String, Vec<Option<bool>>)> = Vec::new();
     let mut location = None;
@@ -457,6 +577,15 @@ pub fn run_dir(dir: &Path, cfg: &AssayConfig, opts: &Options) -> Result<Report> 
         }
         summary.extend(o.summary);
         notes.extend(o.notes);
+    }
+    if let Some(l) = &learned {
+        columns.push(Column::Text("learned".into(), l.label.clone()));
+        for (k, class) in l.classes.iter().enumerate() {
+            columns.push(Column::Num(
+                format!("p_{class}"),
+                l.prob.iter().map(|p| p.as_ref().map(|p| p[k])).collect(),
+            ));
+        }
     }
     let n = input.n_frames;
     let fps = input.fps;

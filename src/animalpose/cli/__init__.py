@@ -1,6 +1,6 @@
 """The animalpose command line: one entry point, one module per task.
 
-    animalpose train|finetune|label|predict|behavior|eval|data|export|fixtures
+    animalpose train|finetune|label|predict|behavior|assay|eval|data|export|fixtures
 
 Each module in this package registers its verbs and calls the same library functions that
 :mod:`animalpose.api` exposes, so the CLI and :command:`python -c "import animalpose"` do exactly
@@ -13,7 +13,8 @@ import argparse
 import importlib
 import sys
 
-MODULES = ("train", "predict", "label", "behavior", "evaluate", "data", "export", "fixtures")
+MODULES = ("train", "predict", "label", "behavior", "assay", "learned", "evaluate", "data", "export", "fixtures",
+           "version")
 
 DESCRIPTION = """animalpose: pose, tracking and behavior for rodents.
 
@@ -21,6 +22,8 @@ DESCRIPTION = """animalpose: pose, tracking and behavior for rodents.
   label             pseudo-label boxes and keypoints from unlabeled recordings
   predict           detect, track and classify a video
   behavior          cluster tracks, name clusters, write behavior labels
+  assay             score an experiment (zones, contact, grooming, ...) on finished analyses
+  learned           train the assay's learned behavior classifier on labelled frames
   eval              score a model, with or without ground truth
   data              describe a camera, prepare and convert datasets
   export            write safetensors for the Rust runtime, TorchScript / ONNX for others

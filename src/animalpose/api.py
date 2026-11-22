@@ -125,7 +125,8 @@ def predict(video: str | Path | None = None, *, config: str | Path = "configs/pi
     """Detect, track and classify one recording; writes ``tracks.npz``, ``tracks.csv`` and ``overlay.mp4``.
 
     ``views`` + ``cameras`` (a JSON list of ``Camera.to_dict()``) run the multi-camera pipeline and also
-    write ``animals3d.npz``; each camera is first corrected for drift against its reference picture
+    write ``animals3d.npz``, each view's tracks, ``identities.json`` and ``views.json`` (what
+    ``animalpose assay`` scores); each camera is first corrected for drift against its reference picture
     (``<cameras>.references/``, see :mod:`animalpose.multiview.drift` and the config's ``drift:``);
     ``synthetic`` renders a two-mouse demo instead of reading a file.
     """
@@ -143,11 +144,25 @@ def predict(video: str | Path | None = None, *, config: str | Path = "configs/pi
             cams, entries = correct(cams, backgrounds, References.beside(cameras), drift_cfg)
             (out / "camera_drift.json").write_text(json.dumps([e.to_dict() for e in entries], indent=2))
         (out / "cameras.json").write_text(json.dumps([c.to_dict() for c in cams], indent=2))
-        res = MultiViewPipeline(pipe, cams).run(frames)
+        cups = [(float(c["center"][0]), float(c["center"][1]), float(c.get("radius", 0.08)), float(c.get("height", 0.15)))
+                for c in (cfg.get("assay") or {}).get("cups") or []]
+        res = MultiViewPipeline(pipe, cams, cups=cups).run(frames)
         np.savez_compressed(out / "animals3d.npz", **{f"animal{g}_{k}": v for g, a in res["animals"].items()
                                                       for k, v in a.items() if isinstance(v, np.ndarray)})
         for v, r in enumerate(res["per_view"]):
+            if r.times is None:  # each view's own frame times (file names, packets), as single-view runs keep
+                t = np.asarray(frame_timestamps(views[v], max_frames), float)
+                r.times = t[: r.n_frames] if len(t) >= r.n_frames else None
             r.to_csv(out / f"view{v}_tracks.csv")
+            r.to_npz(out / f"view{v}_tracks.npz")
+        # What the experiment layer (`animalpose assay`) reads besides the tracks: which track in which
+        # view is which animal, and which recording is which camera.
+        (out / "identities.json").write_text(json.dumps(
+            [{"view": int(v), "track": int(t), "animal": int(g)} for (v, t), g in sorted(res["identities"].items())],
+            indent=1))
+        (out / "views.json").write_text(json.dumps(
+            [{"view": c.name, "video": str(Path(p).resolve()), "tracks": f"view{v}_tracks.csv"}
+             for v, (c, p) in enumerate(zip(cams, views))], indent=1))
         return Prediction(out=out, animals=len(res["animals"]), views=len(cams), result=res,
                           per_view=tuple(res["per_view"]), drift=tuple(entries))
 

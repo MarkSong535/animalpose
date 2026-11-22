@@ -45,9 +45,7 @@ pub const SURROGATE_SETS: [(&str, &str, &str); 2] = [
 /// `frames.py:IMAGE_EXT`.
 pub const IMAGE_EXT: [&str; 6] = [".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"];
 /// `frames.py:VIDEO_EXT`.
-pub const VIDEO_EXT: [&str; 8] = [
-    ".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv",
-];
+pub use crate::data::video::VIDEO_EXT;
 
 fn ext(path: &Path) -> String {
     path.extension()

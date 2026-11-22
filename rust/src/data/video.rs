@@ -19,8 +19,8 @@ use crate::algos::image::Bgr;
 use anyhow::{bail, ensure, Context, Result};
 
 /// Video extensions `frames.py:VIDEO_EXT` recognises.
-pub const VIDEO_EXT: [&str; 8] = [
-    ".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv",
+pub const VIDEO_EXT: [&str; 10] = [
+    ".mp4", ".avi", ".mov", ".mkv", ".mpg", ".mpeg", ".m4v", ".wmv", ".webm", ".ogv",
 ];
 
 /// `true` when `path` has one of [`VIDEO_EXT`].
@@ -526,6 +526,8 @@ mod tests {
     fn video_extensions_are_recognised() {
         assert!(is_video(Path::new("a/b/clip.MP4")));
         assert!(is_video(Path::new("clip.avi")));
+        assert!(is_video(Path::new("clip.webm")));
+        assert!(is_video(Path::new("clip.OGV")));
         assert!(!is_video(Path::new("frames/0001.png")));
         assert!(!is_video(Path::new("frames")));
     }

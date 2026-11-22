@@ -72,15 +72,21 @@ pub struct Input {
     pub names: Vec<String>,
     /// The test animal in the top (or only) view.
     pub top: Option<Track2d>,
+    /// Every other top-view track: caged animals under the cups, or fragments of the test animal.
+    pub top_others: Vec<Track2d>,
     /// The test animal's 3D keypoints `(n_frames, K)` in box units, NaN where missing.
     pub world: Option<Vec<Vec3>>,
-    /// The test animal in the side view.
-    pub side_test: Option<Track2d>,
+    /// Every side-view track of the test animal.
+    pub side_test: Vec<Track2d>,
     /// Every other side-view track: caged-animal candidates.
     pub side_others: Vec<Track2d>,
     pub rig: Option<Rig>,
     /// The top view's video, for the motion feature.
     pub top_video: Option<PathBuf>,
+    /// The side view's video, for the cups' occupancy ([`super::cage`]).
+    pub side_video: Option<PathBuf>,
+    /// What the side view shows of each cup (`assay.cups` order), when it was measured.
+    pub cups: Option<Vec<super::cage::CupState>>,
 }
 
 impl Input {
@@ -167,6 +173,85 @@ fn fps_of(times: &[f64]) -> Option<f64> {
     Some(1.0 / d[d.len() / 2])
 }
 
+/// Rebuilds the test animal frame by frame from every top-view track: in each frame, the animal
+/// that is not `caged` (under a cup), and of several such, the one nearest its last position. With
+/// none outside, an animal within half a body length of its last position is still it (climbing
+/// onto a cup). Keeps the test animal whole when the tracker hands its identity to a caged animal
+/// and back. The test animal's frames are taken out of the other tracks, so those hold only what
+/// is under the cups. Returns how many times the test animal moved to another track.
+pub fn free_animal(input: &mut Input, caged: impl Fn([f64; 2]) -> bool) -> usize {
+    let k = input.kpts();
+    let n = input.n_frames;
+    let Some(body) = ["spine_mid", "neck", "spine_lower", "nose"]
+        .iter()
+        .find_map(|name| input.index(name))
+    else {
+        return 0;
+    };
+    let mut all: Vec<Track2d> = input.top.take().into_iter().collect();
+    all.append(&mut input.top_others);
+    // Body length in pixels, from the animals outside the cups.
+    let (nose, tail) = (input.index("nose"), input.index("tail_base"));
+    let mut lengths: Vec<f64> = Vec::new();
+    for tr in &all {
+        for t in tr.first..tr.first + tr.rows {
+            let at = |i: Option<usize>| tr.point(t, i?, k).map(|(p, _)| p);
+            if let (Some(a), Some(b), Some((c, _))) = (at(nose), at(tail), tr.point(t, body, k)) {
+                if !caged(c) {
+                    lengths.push((a[0] - b[0]).hypot(a[1] - b[1]));
+                }
+            }
+        }
+    }
+    lengths.sort_by(f64::total_cmp);
+    let reach = lengths.get(lengths.len() / 2).map_or(0.0, |bl| bl / 2.0);
+    let mut test = Track2d {
+        id: -1,
+        first: 0,
+        rows: n,
+        keypoints: vec![[f64::NAN; 2]; n * k],
+        conf: vec![0.0; n * k],
+        boxes: vec![[f64::NAN; 4]; n],
+    };
+    let (mut last, mut from, mut switches): (Option<[f64; 2]>, Option<usize>, usize) =
+        (None, None, 0);
+    for t in 0..n {
+        let dist = |p: [f64; 2]| last.map_or(0.0, |l| (p[0] - l[0]).hypot(p[1] - l[1]));
+        let here: Vec<(usize, [f64; 2], bool)> = all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tr)| tr.point(t, body, k).map(|(p, _)| (i, p, caged(p))))
+            .collect();
+        let nearest = |free: bool| {
+            here.iter()
+                .filter(|h| !h.2 == free)
+                .min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))
+                .map(|h| (h.0, h.1))
+        };
+        let pick = nearest(true)
+            .or_else(|| nearest(false).filter(|(_, p)| last.is_some() && dist(*p) <= reach));
+        let Some((i, p)) = pick else { continue };
+        let r = all[i].row(t).expect("a point has a row");
+        test.keypoints[t * k..(t + 1) * k].copy_from_slice(&all[i].keypoints[r * k..(r + 1) * k]);
+        test.conf[t * k..(t + 1) * k].copy_from_slice(&all[i].conf[r * k..(r + 1) * k]);
+        test.boxes[t] = all[i].boxes[r];
+        all[i].keypoints[r * k..(r + 1) * k].fill([f64::NAN; 2]);
+        switches += usize::from(from.is_some_and(|f| f != i));
+        (last, from) = (Some(p), Some(i));
+    }
+    input.top = Some(test);
+    input.top_others = all;
+    switches
+}
+
+/// Every track but `test`.
+fn others(tracks: Vec<Track2d>, test: Option<&Track2d>) -> Vec<Track2d> {
+    tracks
+        .into_iter()
+        .filter(|t| Some(t.id) != test.map(|t| t.id))
+        .collect()
+}
+
 /// The longest track: the test animal when a view holds one free animal.
 fn longest(tracks: &[Track2d], k: usize) -> Option<&Track2d> {
     tracks.iter().max_by_key(|t| t.seen(k))
@@ -211,11 +296,13 @@ pub fn read_dir(dir: &Path, cfg: &AssayConfig, video: Option<&Path>) -> Result<I
     let n_frames = times
         .len()
         .max(tracks.iter().map(|t| t.first + t.rows).max().unwrap_or(0));
+    let top_others = others(tracks, top.as_ref());
     Ok(Input {
         n_frames,
         fps: fps_of(&times).unwrap_or(30.0),
         names,
         top,
+        top_others,
         top_video: video.map(Path::to_path_buf),
         ..Input::default()
     })
@@ -237,9 +324,27 @@ fn read_multiview(dir: &Path, cfg: &AssayConfig) -> Result<Input> {
     };
     let (top_tracks, times, names) = read_tracks(&dir.join(format!("view{top_i}_tracks.npz")))?;
     let k = names.len();
-    let top = longest(&top_tracks, k).cloned();
-    let gid = top.as_ref().and_then(|t| animal_of(top_i, t.id));
     let npz = read_npz(dir.join("animals3d.npz"))?;
+    // The test animal: the top track whose animal has the most 3D (an animal under a cup is seen
+    // from above only), else the longest.
+    let spine = names.iter().position(|n| n == "spine_mid").unwrap_or(0);
+    let in_3d = |t: &Track2d| {
+        animal_of(top_i, t.id)
+            .and_then(|g| floats(&npz, &format!("animal{g}_keypoints3d")))
+            .map_or(0, |v| {
+                v.chunks(3 * k.max(1))
+                    .filter(|row| row.get(spine * 3).is_some_and(|x| x.is_finite()))
+                    .count()
+            })
+    };
+    let top = top_tracks
+        .iter()
+        .max_by_key(|t| (in_3d(t), t.seen(k)))
+        .filter(|t| in_3d(t) > 0)
+        .or_else(|| longest(&top_tracks, k))
+        .cloned();
+    let gid = top.as_ref().and_then(|t| animal_of(top_i, t.id));
+    let top_others = others(top_tracks, top.as_ref());
     let world = gid
         .and_then(|g| floats(&npz, &format!("animal{g}_keypoints3d")))
         .map(|v| {
@@ -250,29 +355,32 @@ fn read_multiview(dir: &Path, cfg: &AssayConfig) -> Result<Input> {
     let n_frames = times
         .len()
         .max(world.as_ref().map_or(0, |w| w.len() / k.max(1)));
-    let (mut side_test, mut side_others) = (None, Vec::new());
+    let (mut side_test, mut side_others) = (Vec::new(), Vec::new());
     if let Some(s) = side_i {
         let (tracks, _, _) = read_tracks(&dir.join(format!("view{s}_tracks.npz")))?;
-        let mut mine: Vec<Track2d> = Vec::new();
         for t in tracks {
             if gid.is_some() && animal_of(s, t.id) == gid {
-                mine.push(t);
+                side_test.push(t);
             } else {
                 side_others.push(t);
             }
         }
-        side_test = longest(&mine, k).cloned();
     }
-    let top_video = views
-        .as_array()
-        .and_then(|v| v.get(top_i))
-        .and_then(|v| v["video"].as_str())
-        .map(PathBuf::from);
+    let video_of = |i: usize| {
+        views
+            .as_array()
+            .and_then(|v| v.get(i))
+            .and_then(|v| v["video"].as_str())
+            .map(PathBuf::from)
+    };
+    let top_video = video_of(top_i);
+    let side_video = side_i.and_then(video_of);
     Ok(Input {
         n_frames,
         fps: fps_of(&times).unwrap_or(30.0),
         names,
         top,
+        top_others,
         world,
         side_test,
         side_others,
@@ -281,5 +389,7 @@ fn read_multiview(dir: &Path, cfg: &AssayConfig) -> Result<Input> {
             side: side_i.map(|s| cameras[s].clone()),
         }),
         top_video,
+        side_video,
+        cups: None,
     })
 }

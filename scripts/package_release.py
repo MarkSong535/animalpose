@@ -91,22 +91,24 @@ def smoke(exe_dir, cli):
 
 
 SAMPLES = ROOT / "samples"
+PROFILE_PACK = ROOT / "profile-pack"
 
 
-def check_samples():
-    """The sample profiles (`samples/`, built by scripts/build_samples.py): every file present, real
-    (not a git-lfs pointer) and with the SHA-256 its manifest lists. The GUI binaries then load and
-    run each profile (`--check-samples`) before it ships."""
-    manifest = json.loads((SAMPLES / "manifest.json").read_text())
+def check_samples(folder=SAMPLES):
+    """A sample bundle (`samples/` or the profile pack `profile-pack/`, built by
+    scripts/build_samples.py): every file present, real (not a git-lfs pointer) and with the SHA-256
+    its manifest lists. The GUI binaries then load and run each profile (`--check-samples`) before
+    it ships."""
+    manifest = json.loads((folder / "manifest.json").read_text())
     for entry in manifest["files"]:
-        path = SAMPLES / entry["path"]
+        path = folder / entry["path"]
         with path.open("rb") as f:
             if f.read(24).startswith(b"version https://git-lfs"):
                 raise ValueError(f"{path} is a git-lfs pointer. Run `git lfs pull`.")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if digest != entry["sha256"]:
-            raise ValueError(f"{path} has SHA-256 {digest}, samples/manifest.json lists {entry['sha256']}")
-    return SAMPLES
+            raise ValueError(f"{path} has SHA-256 {digest}, {folder.name}/manifest.json lists {entry['sha256']}")
+    return folder
 
 
 def gui_folder(binary, root, cli):
@@ -295,6 +297,8 @@ def native(binaries, dest):
         raise ValueError(f"{cli} reports {version!r}, expected animalpose {VERSION}")
     # The sample profiles load and run in the GUI build before they ship with it.
     run(binaries / f"animalpose-gui{suffix}", "--check-samples", check_samples())
+    # Every rig's profile, installed over them as a person would from the Import menu.
+    run(binaries / f"animalpose-gui{suffix}", "--check-samples", check_samples(PROFILE_PACK))
     for program in BINARIES:
         binary = binaries / f"{program}{suffix}"
         name = f"{program}-v{VERSION}-{label}-{arch}"
@@ -314,11 +318,24 @@ def models(dest):
         # Unzipped into ~/.animalpose, for the CLI; the desktop packages ship the same files.
         for path in [*CONFIGS, *checkpoints(), *samples, LICENSE]:
             archive.write(path, path.relative_to(ROOT))
+    profiles(dest)
+
+
+def profiles(dest):
+    """Every rig's profile (`profile-pack/`) as a download the apps install from Import > Profile
+    Pack (.zip)…: one folder, `animalpose-profiles-v<version>/`, inside the zip."""
+    pack = check_samples(PROFILE_PACK)
+    name = f"animalpose-profiles-v{VERSION}"
+    with zipfile.ZipFile(dest / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(pack.rglob("*")):
+            if path.is_file():
+                archive.write(path, f"{name}/{path.relative_to(pack).as_posix()}")
+    return dest / f"{name}.zip"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("version", "native", "models"))
+    parser.add_argument("kind", choices=("version", "native", "models", "profiles"))
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--binaries", type=Path, default=ROOT / "rust/target/release")
     args = parser.parse_args()
@@ -336,6 +353,8 @@ def main():
     dest.mkdir(parents=True, exist_ok=True)
     if args.kind == "native":
         native(args.binaries.resolve(), dest)
+    elif args.kind == "profiles":
+        print(profiles(dest))
     else:
         models(dest)
 

@@ -194,22 +194,6 @@ fn fuse(
         say(&entry.line());
     }
     let animals = fused.animals;
-    let manifest: Vec<_> = views
-        .iter()
-        .zip(&fused.cameras)
-        .enumerate()
-        .map(|(i, (video, camera))| {
-            serde_json::json!({
-                "view": camera.name,
-                "video": video,
-                "tracks": format!("view{i}_tracks.csv"),
-            })
-        })
-        .collect();
-    std::fs::write(
-        out.join("views.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
     let line = format!(
         "{}: {animals} animals fused across {} views in {:.1} s",
         display_name(out),
@@ -632,12 +616,18 @@ pub enum ImportKind {
     Config,
     /// Every config and checkpoint in a folder.
     Folder,
+    /// A profile pack: a folder with `manifest.json`, or its `.zip` ([`super::samples::install_pack`]).
+    Profiles,
 }
 
 enum Imported {
     Model(crate::models::ModelKind, String),
     Config(ConfigImport),
     Folder(FolderImport),
+    Profiles(
+        super::samples::PackInstall,
+        std::collections::BTreeMap<String, String>,
+    ),
 }
 
 fn append_issues(status: &mut String, issues: &[String]) {
@@ -781,12 +771,13 @@ impl Engine {
     pub(crate) fn install_samples(&mut self, dir: &Path) {
         match super::samples::install(&self.library, dir, &mut self.settings) {
             Ok(done) => {
-                if !done.added.is_empty() || !done.updated.is_empty() {
+                if !done.added.is_empty() || !done.updated.is_empty() || !done.retired.is_empty() {
                     self.log.line(&format!(
-                        "Sample profiles from {}: {} files added, {} updated",
+                        "Sample profiles from {}: {} files added, {} updated, {} no longer shipped removed",
                         dir.display(),
                         done.added.len(),
-                        done.updated.len()
+                        done.updated.len(),
+                        done.retired.len()
                     ));
                 }
                 let _ = self.library.save(&self.settings);
@@ -1026,6 +1017,8 @@ impl Engine {
             .profile
             .as_ref()
             .and_then(|name| self.profiles.iter().find(|p| &p.name == name))
+            // A profile that is gone (deleted, or no longer shipped): Default, else the first.
+            .or_else(|| self.profiles.iter().find(|p| p.name == "Default"))
             .unwrap_or(&self.profiles[0])
             .clone();
         active.apply(&mut self.settings);
@@ -1570,6 +1563,7 @@ impl Engine {
         }
         let library = self.library.clone();
         let notify = self.notify.clone();
+        let mut packs = self.settings.profile_packs.clone();
         let (send, receive) = mpsc::channel();
         self.status = format!("Importing {}…", path.display());
         self.importing = Some(receive);
@@ -1580,6 +1574,8 @@ impl Engine {
                     .map(|(kind, name)| Imported::Model(kind, name)),
                 ImportKind::Config => library.import_config(&path).map(Imported::Config),
                 ImportKind::Folder => library.import_folder(&path).map(Imported::Folder),
+                ImportKind::Profiles => super::samples::install_pack(&library, &path, &mut packs)
+                    .map(|done| Imported::Profiles(done, packs)),
             };
             let _ = send.send(result);
             notify();
@@ -1620,6 +1616,24 @@ impl Engine {
                     )
                     };
                 append_issues(&mut self.status, &import.issues);
+            }
+            Ok(Imported::Profiles(done, packs)) => {
+                self.settings.profile_packs = packs;
+                self.save();
+                self.load_profiles();
+                let kept = done.files.kept.len();
+                self.status = format!(
+                    "Installed {} profiles from {}: {}.{}",
+                    done.profiles.len(),
+                    done.name,
+                    done.profiles.join(", "),
+                    if kept > 0 {
+                        format!(" {kept} files you edited were kept as they are.")
+                    } else {
+                        String::new()
+                    }
+                );
+                self.log.line(&self.status);
             }
             Err(err) => self.status = format!("Import failed: {err:#}"),
         }

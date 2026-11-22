@@ -590,3 +590,127 @@ fn cameras_keep_their_views() {
     engine.name_view(&sources[1], " ");
     assert_eq!(engine.views_of(sources.iter()), ["Camera 1", "Camera 2"]);
 }
+
+/// Real recordings through what Process does in the app: the shipped samples installed into a
+/// fresh library, each case's profile put in use, and its video (or top/side pair, fused with the
+/// profile's camera model) analysed and scored. Needs the recordings, so it runs only on request:
+///
+/// ```text
+/// ANIMALPOSE_E2E=<dir> cargo test --release --features gui real_recordings -- --ignored --nocapture
+/// ```
+///
+/// `<dir>/cases.json` lists `{"profile": "...", "name": "...", "views": ["…/top.mp4", "…/side.mp4"]}`;
+/// results go to `<dir>/out/<name>-analysis`.
+#[test]
+#[ignore]
+fn real_recordings_run_through_every_sample_profile() {
+    use super::engine::{process_items, Item, Rig};
+    use super::views;
+    use crate::multiview::drift::References;
+    let Ok(root) = std::env::var("ANIMALPOSE_E2E") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(root.join("cases.json")).unwrap()).unwrap();
+    let bundle = crate::data::repo_root().unwrap().join("samples");
+    let library = Library::open(root.join("library"));
+    let mut settings = Settings::default();
+    super::samples::install(&library, &bundle, &mut settings).unwrap();
+    let profiles = library.profiles();
+    let target = root.join("out");
+    std::fs::create_dir_all(&target).unwrap();
+    for case in &cases {
+        let name = case["name"].as_str().unwrap();
+        let profile = profiles
+            .iter()
+            .find(|p| p.name == case["profile"].as_str().unwrap())
+            .unwrap_or_else(|| panic!("no profile {}", case["profile"]));
+        let mut settings = Settings::default();
+        profile.apply(&mut settings);
+        let files = library.pipeline(&settings).unwrap();
+        let videos: Vec<PathBuf> = case["views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| PathBuf::from(v.as_str().unwrap()))
+            .collect();
+        let rig = (videos.len() > 1).then(|| {
+            let model = settings.camera_model.as_deref().expect("a camera model");
+            Rig {
+                cameras: library.camera_model(model).unwrap(),
+                references: library
+                    .camera_model_path(model)
+                    .ok()
+                    .map(|p| References::beside(&p)),
+            }
+        });
+        let ordered = match &rig {
+            Some(rig) => {
+                let names: Vec<String> = rig.cameras.iter().map(|c| c.name.clone()).collect();
+                views::match_cameras(&videos, &names).unwrap()
+            }
+            None => videos.clone(),
+        };
+        let item = Item {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            views: ordered,
+        };
+        let models = Arc::new(ModelCache::default());
+        let log = Arc::new(Log::new(root.join("logs")));
+        let started = std::time::Instant::now();
+        let job = {
+            let (files, target, rig) = (files.clone(), target.clone(), rig);
+            let (models, log) = (models.clone(), log.clone());
+            ProcessingJob::start(1, move |control| {
+                process_items(
+                    &files,
+                    std::slice::from_ref(&item),
+                    rig.as_ref(),
+                    &target,
+                    control,
+                    &models,
+                    &log,
+                    &target.join("zones"),
+                )
+            })
+        };
+        let outcome = job.thread.join().unwrap().unwrap();
+        let dir = outcome.dir.expect("a results folder");
+        // A profile without an experiment (Default: the general pipeline) tracks and classifies
+        // behavior, and scores nothing.
+        let config = crate::data::config::Config::load(&files.config, &files.overrides).unwrap();
+        if crate::assay::AssayConfig::from_config(&config).is_none() {
+            for name in ["tracks.npz", "behavior.csv", "overlay.mp4"] {
+                assert!(dir.join(name).is_file(), "{name}: no {name}");
+            }
+            println!(
+                "{name} [{}]: tracked and classified in {:.0} s; {}",
+                profile.name,
+                started.elapsed().as_secs_f64(),
+                outcome.status.replace('\n', " | ")
+            );
+            continue;
+        }
+        let behavior = dir.join("assay/behavior_v3.csv");
+        assert!(
+            behavior.is_file(),
+            "{name}: no behavior table; {}",
+            outcome.status
+        );
+        let rows = std::fs::read_to_string(&behavior).unwrap().lines().count() - 1;
+        assert!(rows > 0, "{name}: an empty behavior table");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("assay/run_manifest.json")).unwrap())
+                .unwrap();
+        println!(
+            "{name} [{}]: {rows} frames in {:.0} s; {}\n  summary: {}\n  notes: {}",
+            profile.name,
+            started.elapsed().as_secs_f64(),
+            outcome.status.replace('\n', " | "),
+            manifest["summary"],
+            manifest["notes"]
+        );
+    }
+}

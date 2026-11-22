@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 
 use super::camera::{dumps_cameras, load_cameras, Camera};
+use super::cups::{follow, identities_by_id, split_caged, top_view, Cup, FOLLOW_GATE};
 use super::dense::Vec3;
 use super::drift::{correct, Entry, References};
 use super::fusion::{fuse_identities, triangulate_identities, Animal3d, Identities, ViewTrack};
@@ -56,7 +57,7 @@ pub struct MultiViewResult {
 }
 
 /// `MultiViewPipeline(pipeline, cameras, temporal3d, behavior3d, fusion_max_cost, reproj_thresh,
-/// max_animals, resolve_left_right)`.
+/// max_animals, resolve_left_right, cups)`.
 pub struct MultiViewPipeline {
     /// One camera per view.
     pub cameras: Vec<Camera>,
@@ -78,6 +79,11 @@ pub struct MultiViewPipeline {
     pub temporal_window: usize,
     /// `smooth_sequence`'s `hop`.
     pub temporal_hop: usize,
+    /// `cups`: `(x, y, radius, height)`; the top view's tracks are rebuilt around them and the
+    /// other views' tracks follow the top view's animals.
+    pub cups: Vec<Cup>,
+    /// `pipe.cfg.tracker.max_lost`: the longest gap a rebuilt free track bridges.
+    pub max_gap: usize,
 }
 
 impl MultiViewPipeline {
@@ -95,6 +101,8 @@ impl MultiViewPipeline {
             kp_conf_thresh: cfg.kp_conf_thresh,
             temporal_window: cfg.temporal_window,
             temporal_hop: cfg.temporal_hop,
+            cups: cfg.cups.clone(),
+            max_gap: 90,
         }
     }
 
@@ -147,37 +155,73 @@ impl MultiViewPipeline {
     }
 
     /// Everything after per-view tracking: fusion, triangulation and the 3D models.
-    pub fn run_tracks(&self, per_view: Vec<VideoOut>) -> Result<MultiViewResult> {
+    pub fn run_tracks(&self, mut per_view: Vec<VideoOut>) -> Result<MultiViewResult> {
         ensure!(
             per_view.len() == self.cameras.len(),
             "{} views but {} cameras",
             per_view.len(),
             self.cameras.len()
         );
+        if !self.cups.is_empty() {
+            let top = top_view(&self.cameras);
+            let (rebuilt, under) =
+                split_caged(&per_view[top], &self.cameras[top], &self.cups, self.max_gap)?;
+            per_view[top] = rebuilt;
+            let caged = under.iter().map(|(c, tid)| (*tid, self.cups[*c])).collect();
+            for v in 0..per_view.len() {
+                if v != top {
+                    per_view[v] = follow(
+                        &per_view[v],
+                        &self.cameras[v],
+                        &per_view[top],
+                        &self.cameras[top],
+                        &caged,
+                        FOLLOW_GATE,
+                        self.max_gap,
+                    )?;
+                }
+            }
+        }
         let n_frames = per_view.iter().map(|r| r.n_frames).max().unwrap_or(0);
         let mut vtracks = Vec::new();
         for (v, r) in per_view.iter().enumerate() {
             for (tid, tr) in &r.tracks {
                 let k = tr.conf.len() / tr.frames.len().max(1);
+                let rows: Vec<&[f64]> = tr.keypoints.chunks(2 * k.max(1)).collect();
+                // Only the frames the track was seen in: a track kept open through a gap
+                // (`max_animals`) must not count as overlapping the other pieces of its animal.
+                let seen: Vec<usize> = (0..tr.frames.len())
+                    .filter(|r| rows[*r].iter().any(|x| x.is_finite()))
+                    .collect();
+                if seen.is_empty() {
+                    continue;
+                }
                 vtracks.push(ViewTrack {
                     view: v,
                     track_id: *tid,
-                    frames: tr.frames.clone(),
-                    keypoints: tr
-                        .keypoints
-                        .chunks(2 * k.max(1))
-                        .map(|row| row.chunks_exact(2).map(|p| [p[0], p[1]]).collect())
+                    frames: seen.iter().map(|r| tr.frames[*r]).collect(),
+                    keypoints: seen
+                        .iter()
+                        .map(|r| rows[*r].chunks_exact(2).map(|p| [p[0], p[1]]).collect())
                         .collect(),
-                    conf: tr.conf.chunks(k.max(1)).map(<[f64]>::to_vec).collect(),
+                    conf: seen
+                        .iter()
+                        .map(|r| tr.conf[r * k..(r + 1) * k].to_vec())
+                        .collect(),
                 });
             }
         }
-        let identities = fuse_identities(
-            &vtracks,
-            &self.cameras,
-            self.fusion_max_cost,
-            self.max_animals,
-        );
+        let identities = if self.cups.is_empty() {
+            fuse_identities(
+                &vtracks,
+                &self.cameras,
+                self.fusion_max_cost,
+                self.max_animals,
+            )
+        } else {
+            // Every view already follows the top view's animals.
+            identities_by_id(&vtracks, top_view(&self.cameras))
+        };
         let tri = if vtracks.is_empty() {
             BTreeMap::new()
         } else {
@@ -465,9 +509,6 @@ pub(crate) fn run_cli_with_progress(
 #[derive(Clone, Debug)]
 pub(crate) struct Fused {
     pub animals: usize,
-    /// The cameras the views were fused with: the model's, corrected for drift.
-    #[cfg_attr(not(feature = "app"), allow(dead_code))]
-    pub cameras: Vec<Camera>,
     /// Per camera, the drift found against its reference picture.
     pub drift: Vec<Entry>,
 }
@@ -493,11 +534,13 @@ pub(crate) fn run_loaded(
     );
     std::fs::create_dir_all(out).with_context(|| format!("cannot create {}", out.display()))?;
     let mut frames = Vec::with_capacity(views.len());
+    let mut rates = Vec::with_capacity(views.len());
     for v in views {
         progress(Progress::Preparing)?;
-        let (f, _fps) =
+        let (f, fps) =
             read_frames_with_checkpoint(v, max_frames, 1, || progress(Progress::Preparing))?;
         frames.push(f);
+        rates.push(fps);
     }
     let (cams, drift) = match references.filter(|_| pipe.cfg.drift.enabled) {
         Some(references) => {
@@ -521,13 +564,152 @@ pub(crate) fn run_loaded(
         None => (cams, Vec::new()),
     };
     std::fs::write(out.join("cameras.json"), dumps_cameras(&cams))?;
-    let mv = MultiViewPipeline::new(cams.clone(), &pipe.cfg);
-    let res = mv.run_with_progress(pipe, &frames, &mut progress)?;
+    let mut mv = MultiViewPipeline::new(cams.clone(), &pipe.cfg);
+    mv.max_gap = pipe.tracker_cfg.max_lost;
+    let mut res = mv.run_with_progress(pipe, &frames, &mut progress)?;
+    // Each view's frame times, as `api.predict` records them (`frames.py:frame_timestamps`): the
+    // video's packet times, or an image folder's file-name times, else index / frame rate. The
+    // rules downstream measure time with them.
+    for (((view, v), n), fps) in res
+        .per_view
+        .iter_mut()
+        .zip(views)
+        .zip(frames.iter().map(Vec::len))
+        .zip(&rates)
+    {
+        if !view.times.is_empty() {
+            continue;
+        }
+        let stamps = crate::data::frames::Source::open(v.as_ref())
+            .and_then(|s| s.timestamps(max_frames))
+            .ok()
+            .filter(|t| t.len() >= n);
+        view.times = match (stamps, fps.filter(|f| *f > 0.0)) {
+            (Some(mut t), _) => {
+                t.truncate(n);
+                t
+            }
+            (None, Some(fps)) => (0..n).map(|i| i as f64 / fps).collect(),
+            (None, None) => Vec::new(),
+        };
+    }
     progress(Progress::WritingTracks)?;
     res.write(out)?;
+    // Which video each camera's tracks came from (`api.py` writes the same `views.json`).
+    let manifest: Vec<serde_json::Value> = views
+        .iter()
+        .zip(&cams)
+        .enumerate()
+        .map(|(i, (video, camera))| {
+            serde_json::json!({
+                "view": camera.name,
+                "video": video.as_ref(),
+                "tracks": format!("view{i}_tracks.csv"),
+            })
+        })
+        .collect();
+    std::fs::write(
+        out.join("views.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
     Ok(Fused {
         animals: res.animals.len(),
-        cameras: cams,
         drift,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::video::{ffmpeg_available, VideoWriter};
+
+    /// `animalpose predict --views` writes what the assay reads back: `views.json` naming each
+    /// camera's video, and each view's real frame times (here a 4 fps recording, not 30).
+    #[test]
+    fn the_multiview_cli_records_its_views_and_their_frame_times() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let Some(fixtures) = crate::data::fixtures_dir().map(|f| f.join("pipeline")) else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("animalpose-mv-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = TempRoot(root);
+        let frames: Vec<_> = crate::data::frames::Source::open(fixtures.join("frames"))
+            .unwrap()
+            .iter(None)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut views = Vec::new();
+        for name in ["top", "side"] {
+            let path = dir.path().join(format!("{name}.mp4"));
+            let mut writer = VideoWriter::new(&path, 4.0);
+            for frame in &frames {
+                writer.write(frame).unwrap();
+            }
+            writer.finish().unwrap();
+            views.push(path.to_string_lossy().into_owned());
+        }
+        let k = [[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]];
+        let cams = [
+            Camera::new(
+                k,
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                [0.0, 0.0, 2.0],
+                &[],
+                (640, 480),
+                "top",
+            ),
+            Camera::new(
+                k,
+                [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+                [0.0, 0.05, 2.0],
+                &[],
+                (640, 480),
+                "side",
+            ),
+        ];
+        let cameras = dir.path().join("cams.json");
+        std::fs::write(&cameras, crate::multiview::camera::dumps_cameras(&cams)).unwrap();
+        let out = dir.path().join("out");
+        run_cli(
+            &fixtures.join("pipeline.yaml").to_string_lossy(),
+            &views,
+            &cameras.to_string_lossy(),
+            &out.to_string_lossy(),
+            None,
+            &[],
+        )
+        .unwrap();
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(out.join("views.json")).unwrap()).unwrap();
+        assert_eq!(manifest.len(), 2);
+        assert_eq!(manifest[1]["view"], "side");
+        assert_eq!(manifest[1]["video"], views[1].as_str());
+        let npz = crate::data::sessions::read_npz(out.join("view0_tracks.npz")).unwrap();
+        let times = match &npz["times"].data {
+            crate::data::sessions::NpyData::Float(v) => v.clone(),
+            other => panic!("times are {other:?}"),
+        };
+        assert_eq!(times.len(), frames.len());
+        assert!((times[1] - 0.25).abs() < 1e-3, "{times:?}");
+    }
+
+    /// A scratch folder removed when the test ends.
+    struct TempRoot(std::path::PathBuf);
+
+    impl TempRoot {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }

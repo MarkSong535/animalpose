@@ -335,6 +335,15 @@ def test_predict_fuses_the_views_of_a_calibrated_rig(lab, tmp_path):
     assert finite.any() and (z["animal0_reproj_error"][finite] >= 0).all()
     for v in (0, 1):
         assert (out / f"view{v}_tracks.csv").read_text().splitlines()[0] == CSV_HEADER
+        view = np.load(out / f"view{v}_tracks.npz")
+        assert "times" in view.files and len(view["times"]) == lab["frames"]
+    # What `animalpose assay` reads to score the rig: the track of each view that is the animal, and
+    # which recording is which camera.
+    ids = json.loads((out / "identities.json").read_text())
+    assert {e["view"] for e in ids} == {0, 1} and {e["animal"] for e in ids} == {0}
+    views = json.loads((out / "views.json").read_text())
+    assert [v["tracks"] for v in views] == ["view0_tracks.csv", "view1_tracks.csv"]
+    assert [Path(v["video"]) for v in views] == [Path(v).resolve() for v in lab["views"]]
     assert not (out / "timing.json").exists()
     # The first session saves each camera's reference; the next is measured against it.
     assert [e.status for e in res.drift] == ["reference saved"] * 2

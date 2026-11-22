@@ -61,6 +61,8 @@ pub(crate) struct Settings {
     pub(crate) multiview: bool,
     /// Sample files installed into the library ([`super::samples`]): bundle path → SHA-256.
     pub(crate) samples: BTreeMap<String, String>,
+    /// Files installed from profile packs ([`super::samples::install_pack`]): path → SHA-256.
+    pub(crate) profile_packs: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             views: BTreeMap::new(),
             multiview: false,
             samples: BTreeMap::new(),
+            profile_packs: BTreeMap::new(),
         }
     }
 }

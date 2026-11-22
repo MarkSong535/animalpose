@@ -19,13 +19,21 @@ pub const SHARED: [&str; 4] = ["walking", "rearing", "grooming", "eating"];
 /// `labels.py:LABELLED`: [`SHARED`] plus `other`, the classes real data labels.
 pub const LABELLED: [&str; 5] = ["walking", "rearing", "grooming", "eating", "other"];
 /// `labels.py:BEHAVIORS_EXT`: the extended vocabulary session files default to.
-pub const BEHAVIORS_EXT: [&str; 6] = ["resting", "walking", "rearing", "grooming", "eating", "other"];
+pub const BEHAVIORS_EXT: [&str; 6] = [
+    "resting", "walking", "rearing", "grooming", "eating", "other",
+];
 
 /// `PROTOCOLS`: the two protocols behavior models are reported on.
 pub fn protocols() -> Vec<(String, Vec<String>)> {
     vec![
-        ("shared4".into(), SHARED.iter().map(|s| s.to_string()).collect()),
-        ("labelled5".into(), LABELLED.iter().map(|s| s.to_string()).collect()),
+        (
+            "shared4".into(),
+            SHARED.iter().map(|s| s.to_string()).collect(),
+        ),
+        (
+            "labelled5".into(),
+            LABELLED.iter().map(|s| s.to_string()).collect(),
+        ),
     ]
 }
 
@@ -121,7 +129,9 @@ pub fn protocol_metrics(
         })
         .collect::<Result<_>>()?;
     let sel: Vec<usize> = (0..gt.len())
-        .filter(|&i| gt[i] != IGNORE && cols.contains(&usize::try_from(gt[i]).unwrap_or(usize::MAX)))
+        .filter(|&i| {
+            gt[i] != IGNORE && cols.contains(&usize::try_from(gt[i]).unwrap_or(usize::MAX))
+        })
         .collect();
     if sel.is_empty() {
         return Ok(ProtocolMetrics {
@@ -187,7 +197,10 @@ pub fn behavior_report_from_logits(
         for w in smoothing {
             if *w > 1 {
                 let name = format!("smooth{w}");
-                let slot = variants.iter_mut().find(|(n, _)| *n == name).expect("added");
+                let slot = variants
+                    .iter_mut()
+                    .find(|(n, _)| *n == name)
+                    .expect("added");
                 slot.1.push(median_smooth(&p, frames, c, *w as i64, true));
             }
         }
@@ -195,7 +208,11 @@ pub fn behavior_report_from_logits(
     let all_labels: Vec<i64> = labels.iter().flatten().copied().collect();
     let mut out = Vec::new();
     for (name, per_session) in &variants {
-        let modes: &[bool] = if prior_adapt { &[false, true] } else { &[false] };
+        let modes: &[bool] = if prior_adapt {
+            &[false, true]
+        } else {
+            &[false]
+        };
         for &use_prior in modes {
             let key = if use_prior {
                 format!("{name}+prior")
@@ -226,7 +243,11 @@ pub fn behavior_report_from_logits(
 
 /// `session_logits(model, sessions, conf_thresh)`: the classifier's `(T, C)` logits per session
 /// from the whole track in one pass, keypoints masked where `conf < conf_thresh` or not finite.
-pub fn session_logits(model: &Model, sessions: &[Session], conf_thresh: f64) -> Result<Vec<Vec<f64>>> {
+pub fn session_logits(
+    model: &Model,
+    sessions: &[Session],
+    conf_thresh: f64,
+) -> Result<Vec<Vec<f64>>> {
     let mut out = Vec::with_capacity(sessions.len());
     for s in sessions {
         let (t, k) = (s.frames, s.keypoints);
@@ -311,7 +332,11 @@ pub fn protocol_scores_from_logits(
         4.0,
         label_classes,
     )?;
-    Ok(report.into_iter().next().map(|(_, m)| m).unwrap_or_default())
+    Ok(report
+        .into_iter()
+        .next()
+        .map(|(_, m)| m)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -344,7 +369,10 @@ mod tests {
                 .collect()
         };
         let gt30: Vec<i64> = [vec![0; 15], vec![1; 15]].concat();
-        (vec![logits(&pred30), logits(&pred6)], vec![gt30, vec![0; 6]])
+        (
+            vec![logits(&pred30), logits(&pred6)],
+            vec![gt30, vec![0; 6]],
+        )
     }
 
     #[test]
@@ -354,7 +382,9 @@ mod tests {
         let (a, b) = (softmax(&z, 2), softmax(&shifted, 2));
         assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-12));
         assert!((a[0] - 1.0 / (1.0 + (-2.0f64).exp())).abs() < 1e-12);
-        assert!(softmax(&[500.0; 12], 4).iter().all(|v| (v - 0.25).abs() < 1e-12));
+        assert!(softmax(&[500.0; 12], 4)
+            .iter()
+            .all(|v| (v - 0.25).abs() < 1e-12));
     }
 
     #[test]
@@ -368,12 +398,18 @@ mod tests {
         assert_eq!(r.n_frames, 5);
         assert_eq!(
             r.confusion.clone().unwrap(),
-            vec![vec![1, 1, 0, 0], vec![1, 1, 0, 0], vec![0, 0, 0, 1], vec![0, 0, 0, 0]]
+            vec![
+                vec![1, 1, 0, 0],
+                vec![1, 1, 0, 0],
+                vec![0, 0, 0, 1],
+                vec![0, 0, 0, 0]
+            ]
         );
         let f1: Vec<f64> = r.per_class_f1.iter().map(|(_, v)| *v).collect();
         assert_eq!(f1, [0.5, 0.5, 0.0, 0.0]);
         assert!((r.macro_f1 - 1.0 / 3.0).abs() < 1e-12 && (r.accuracy - 0.4).abs() < 1e-12);
-        let empty = protocol_metrics(&probs, &[IGNORE; 6], &s(&BEHAVIORS), &s(&SHARED), None).unwrap();
+        let empty =
+            protocol_metrics(&probs, &[IGNORE; 6], &s(&BEHAVIORS), &s(&SHARED), None).unwrap();
         assert!(empty.macro_f1.is_nan() && empty.accuracy.is_nan());
         assert_eq!(empty.n_frames, 0);
         assert_eq!(
@@ -392,9 +428,14 @@ mod tests {
         let src: Vec<&str> = BEHAVIORS.to_vec();
         let ext: Vec<i64> = [remap_labels(&gt, &src, &BEHAVIORS_EXT), vec![5, IGNORE]].concat();
         let lc = s(&BEHAVIORS_EXT);
-        let narrow =
-            protocol_metrics(&probs[..8 * 6], &ext, &s(&BEHAVIORS_EXT), &s(&SHARED), Some(&lc))
-                .unwrap();
+        let narrow = protocol_metrics(
+            &probs[..8 * 6],
+            &ext,
+            &s(&BEHAVIORS_EXT),
+            &s(&SHARED),
+            Some(&lc),
+        )
+        .unwrap();
         assert_eq!(narrow.n_frames, 5);
         let wide =
             protocol_metrics(&probs, &ext, &s(&BEHAVIORS_EXT), &s(&LABELLED), Some(&lc)).unwrap();
@@ -410,15 +451,29 @@ mod tests {
         let (logits, labels) = scripted();
         let pair = s(&["walking", "rearing"]);
         let protos = vec![("both".to_string(), pair.clone())];
-        let rep =
-            behavior_report_from_logits(&logits, &labels, &pair, &protos, &[1, 3, 5, 15], true, 4.0, None)
-                .unwrap();
+        let rep = behavior_report_from_logits(
+            &logits,
+            &labels,
+            &pair,
+            &protos,
+            &[1, 3, 5, 15],
+            true,
+            4.0,
+            None,
+        )
+        .unwrap();
         let names: Vec<&str> = rep.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
             [
-                "raw", "raw+prior", "smooth3", "smooth3+prior", "smooth5", "smooth5+prior",
-                "smooth15", "smooth15+prior"
+                "raw",
+                "raw+prior",
+                "smooth3",
+                "smooth3+prior",
+                "smooth5",
+                "smooth5+prior",
+                "smooth15",
+                "smooth15+prior"
             ]
         );
         let cm = |name: &str| rep.iter().find(|(n, _)| n == name).unwrap().1[0].1.clone();

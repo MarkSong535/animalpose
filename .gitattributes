@@ -10,25 +10,23 @@
 *.bat text eol=crlf
 *.psm1 text eol=crlf
 
-# Model weights and binary datasets go through git-lfs.
-*.pt filter=lfs diff=lfs merge=lfs -text
-*.onnx filter=lfs diff=lfs merge=lfs -text
-*.ts filter=lfs diff=lfs merge=lfs -text
-*.safetensors filter=lfs diff=lfs merge=lfs -text
-*.ckpt filter=lfs diff=lfs merge=lfs -text
-*.pkl filter=lfs diff=lfs merge=lfs -text
-*.npz filter=lfs diff=lfs merge=lfs -text
-*.npy filter=lfs diff=lfs merge=lfs -text
-*.h5 filter=lfs diff=lfs merge=lfs -text
-*.mat filter=lfs diff=lfs merge=lfs -text
-*.zip filter=lfs diff=lfs merge=lfs -text
-*.mp4 filter=lfs diff=lfs merge=lfs -text
-*.avi filter=lfs diff=lfs merge=lfs -text
-
-# The sample profiles' networks (samples/, installed by the desktop apps) are plain git objects,
-# so a checkout or a source archive without git-lfs still has them. Each stays under GitHub's
-# 50 MB warning; scripts/build_samples.py refuses a larger one.
-samples/**/*.pt !filter !diff !merge -text
+# No git-lfs: every file is a plain git object, so any clone or source archive has the real
+# networks. Keep each file under GitHub's 50 MB warning (100 MB is its hard limit);
+# scripts/build_samples.py refuses a larger sample network. Model and data files are binary.
+*.pt binary
+*.onnx binary
+*.ts binary
+*.safetensors binary
+*.ckpt binary
+*.pkl binary
+*.npz binary
+*.npy binary
+*.h5 binary
+*.mat binary
+*.zip binary
+*.mp4 binary
+*.avi binary
+*.png binary
 
 # Generated torch reference dumps: diffable but never hand-edited.
 tests/fixtures/** linguist-generated

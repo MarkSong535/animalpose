@@ -21,6 +21,7 @@ from animalpose.detector.model import CenterDetector, DetectorExport
 from animalpose.device import select_device
 from animalpose.geometry import apply_affine, box_xyxy_to_cs, crop_affine, invert_affine, warp
 from animalpose.multiview.camera import Camera
+from animalpose.multiview.cups import follow, identities_by_id, split_caged, top_view
 from animalpose.multiview.fusion import ViewTrack, fuse_identities, triangulate_identities
 from animalpose.pose.model import PoseExport, PoseNet
 from animalpose.skeleton import CANONICAL, DATASET_MAPPINGS
@@ -512,11 +513,16 @@ class PosePipeline:
 
 class MultiViewPipeline:
     """Synchronised cameras: per-view tracking, cross-view identity fusion,
-    robust triangulation, optional 3D temporal smoothing and 3D behavior."""
+    robust triangulation, optional 3D temporal smoothing and 3D behavior.
+
+    ``cups`` (``(x, y, radius, height)``, world units, the floor at ``z = 0``) are where animals sit under cups: the top
+    view's tracks are rebuilt around them before fusion, and every other view's tracks follow the
+    top view's animals (:mod:`animalpose.multiview.cups`)."""
 
     def __init__(self, pipeline: PosePipeline, cameras: list[Camera], temporal3d: TemporalLSTM | None = None,
                  behavior3d: BehaviorTCN | None = None, fusion_max_cost: float = 15.0, reproj_thresh: float = 10.0,
-                 max_animals: int | None = None, resolve_left_right: bool = False):
+                 max_animals: int | None = None, resolve_left_right: bool = False,
+                 cups: list[tuple[float, float, float, float]] | None = None):
         self.pipe = pipeline
         self.cameras = cameras
         self.temporal3d = temporal3d.eval() if temporal3d is not None else None
@@ -525,14 +531,32 @@ class MultiViewPipeline:
         self.reproj_thresh = reproj_thresh
         self.max_animals = max_animals
         self.resolve_left_right = resolve_left_right
+        self.cups = list(cups or [])
 
     def run(self, views: list, detections_fns: list | None = None) -> dict:
         per_view = [self.pipe.track(frames, detections_fns[v] if detections_fns else None)
                     for v, frames in enumerate(views)]
+        if self.cups:
+            top = top_view(self.cameras)
+            gap = self.pipe.cfg.tracker.max_lost
+            per_view[top], under = split_caged(per_view[top], self.cameras[top], self.cups, gap)
+            caged = {tid: self.cups[c] for c, tid in under.items()}
+            for v in range(len(per_view)):
+                if v != top:
+                    per_view[v] = follow(per_view[v], self.cameras[v], per_view[top], self.cameras[top], caged,
+                                         max_gap=gap)
         n_frames = max(r.n_frames for r in per_view)
-        vtracks = [ViewTrack(v, tid, tr.frames, tr.keypoints, tr.conf)
-                   for v, r in enumerate(per_view) for tid, tr in r.tracks.items()]
-        ids = fuse_identities(vtracks, self.cameras, self.fusion_max_cost, self.max_animals)
+        # Only the frames each track was seen in: a track kept open through a gap (``max_animals``)
+        # must not count as overlapping the other pieces of the same animal in its view.
+        seen = {(v, tid): np.isfinite(tr.keypoints).any(axis=(1, 2))
+                for v, r in enumerate(per_view) for tid, tr in r.tracks.items()}
+        vtracks = [ViewTrack(v, tid, tr.frames[ok], tr.keypoints[ok], tr.conf[ok])
+                   for v, r in enumerate(per_view) for tid, tr in r.tracks.items()
+                   if (ok := seen[(v, tid)]).any()]
+        if self.cups:  # every view already follows the top view's animals
+            ids = identities_by_id(vtracks, top_view(self.cameras))
+        else:
+            ids = fuse_identities(vtracks, self.cameras, self.fusion_max_cost, self.max_animals)
         animals = triangulate_identities(vtracks, self.cameras, ids, n_frames, self.pipe.cfg.kp_conf_thresh,
                                          self.reproj_thresh, self.resolve_left_right)
         for a in animals.values():

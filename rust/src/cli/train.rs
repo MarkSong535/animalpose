@@ -1,4 +1,5 @@
-//! `animalpose train {behavior,temporal,pose,detector} CONFIG [--init CHECKPOINT] [dotted.overrides...]`.
+//! `animalpose train {behavior,temporal,pose,detector} CONFIG [--init CHECKPOINT] [dotted.overrides...]`,
+//! and `animalpose train arena --labels DIR --out DIR ...` ([`arena`]).
 //!
 //! The port of `src/animalpose/train/loops.py:train_behavior` / `train_temporal` (and, in
 //! `train/images.rs`, `train_pose` / `train_detector`): the same
@@ -38,6 +39,8 @@ use crate::tensor::{adamw_step, AdamW, Ctx, Graph, NodeId, Schedule, Slot};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 
+pub mod arena;
+mod arena_def;
 mod images;
 
 /// `skeleton/species.py:CANONICAL.num_keypoints`.
@@ -554,8 +557,8 @@ impl Trainer {
                 json!({"window": cfg.usize_at("data.window", 64)})
             }
             ModelKind::Pose => json!({"crop_size": cfg.usize_at("data.crop_size", 128)}),
-            // Arena detectors are trained by scripts/train_arena.py; their input size is part of
-            // the arena definition in the model config.
+            // Arena detectors are trained by `animalpose train arena` ([`arena`]); their input size
+            // is part of the arena definition in the model config.
             ModelKind::Arena => json!({}),
             ModelKind::Detector => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

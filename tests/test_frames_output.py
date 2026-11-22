@@ -180,3 +180,34 @@ def test_sampled_background_drops_the_moving_animal_and_keeps_the_room(tmp_path)
     one = sampled_background(folder, n=1, max_frames=1)
     assert float(np.mean(one[20:30, 0:10])) < 60.0  # sampling one frame keeps the animal in the background
     assert float(np.mean(bg[20:30, 0:10])) == pytest.approx(180.0)
+
+
+def test_npy_frames_read_like_images(tmp_path):
+    """`.npy` frames (one 2-D image per file) read as a folder or alone, as the Rust reader does;
+    float images are stretched to 8 bits with one range for the sequence."""
+    import numpy as np
+
+    from animalpose.frames import open_source, read_frames
+
+    for i in range(3):
+        np.save(tmp_path / f"f{i}.npy", np.full((4, 5), 100.0 * i, np.float32))
+    np.save(tmp_path / "one.npy", np.full((1, 4, 5), 7, np.uint8))
+    frames, _ = read_frames(tmp_path)
+    assert len(frames) == 4 and frames[0].shape == (4, 5, 3)
+    single, _ = read_frames(tmp_path / "one.npy")
+    assert len(single) == 1 and int(single[0][0, 0, 0]) == 7
+    assert open_source(tmp_path / "one.npy").kind == "images"
+
+
+def test_npy_frames_hold_one_2d_image(tmp_path):
+    from animalpose.frames import imread
+
+    img = np.arange(12, dtype=np.uint16).reshape(3, 4)
+    np.save(tmp_path / "flat.npy", img)
+    np.save(tmp_path / "stack.npy", img[None])
+    assert (imread(tmp_path / "flat.npy") == img).all() and (imread(tmp_path / "stack.npy") == img).all()
+    np.save(tmp_path / "two.npy", np.stack([img, img]))
+    with pytest.raises(ValueError, match=r"has shape \(2, 3, 4\); frame stacks need one 2-D image"):
+        imread(tmp_path / "two.npy")
+    (tmp_path / "broken.npy").write_bytes(b"not numpy")
+    assert imread(tmp_path / "broken.npy") is None

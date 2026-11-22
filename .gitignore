@@ -45,8 +45,8 @@ Thumbs.db
 /rust/rust/
 
 # ---------------------------------------------------------------- weights
-# Only the four *general* checkpoints are versioned, through git-lfs (.gitattributes): the starting
-# points every fine-tune reads as `init:`. Fine-tuned checkpoints (runs/, exported/) are scratch.
+# Only the four *general* checkpoints are versioned (plain git, no git-lfs): the starting points
+# every fine-tune reads as `init:`. Fine-tuned checkpoints (runs/, exported/) are scratch.
 *.pt
 *.onnx
 *.ts
@@ -56,9 +56,9 @@ Thumbs.db
 *.npz
 *.npy
 !weights/*.pt
-# The sample bundle the desktop apps install on first launch (`samples/`, and the models zip):
-# plain git objects, not git-lfs (.gitattributes), so a source checkout runs the sample profiles
-# and `scripts/package_release.py models` can verify every SHA-256 in samples/manifest.json.
+# The sample bundle the desktop apps install on first launch (`samples/`, and the models zip), so a
+# source checkout runs the sample profiles and `scripts/package_release.py models` can verify every
+# SHA-256 in samples/manifest.json.
 !samples/**/*.pt
 !tests/fixtures/**/*.safetensors
 !tests/fixtures/**/*.pt

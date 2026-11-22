@@ -178,6 +178,7 @@ impl ApEngine {
                     "model" => ImportKind::Model,
                     "config" => ImportKind::Config,
                     "folder" => ImportKind::Folder,
+                    "profiles" => ImportKind::Profiles,
                     other => anyhow::bail!("unknown import {other:?}"),
                 };
                 engine.import(kind, path);

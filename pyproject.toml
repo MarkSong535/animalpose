@@ -45,7 +45,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-animalpose = ["behavior/behaviors.json"]
+animalpose = ["behavior/behaviors.json", "assay/learned_three_chamber.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

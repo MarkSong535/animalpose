@@ -74,6 +74,9 @@ pub struct PipelineCfg {
     pub background_frames: usize,
     /// How multiview cameras are corrected for drift (the `drift:` block).
     pub drift: crate::multiview::drift::DriftCfg,
+    /// `assay.cups` as `(x, y, radius, height)` (world units): in multiview runs the views' tracks
+    /// are rebuilt around them ([`crate::multiview::cups`]).
+    pub cups: Vec<crate::multiview::cups::Cup>,
     /// Grey levels that count as "different from background".
     pub foreground_diff: f32,
     /// Minimum share of box pixels that must differ.
@@ -132,6 +135,7 @@ impl Default for PipelineCfg {
             background_filter: false,
             background_frames: 64,
             drift: crate::multiview::drift::DriftCfg::default(),
+            cups: Vec::new(),
             foreground_diff: 25.0,
             min_foreground: 0.08,
             detector_candidates: vec!["network".to_string()],
@@ -175,6 +179,19 @@ impl PipelineCfg {
         out.background_filter = cfg.bool_at("pipeline.background_filter", out.background_filter);
         out.background_frames = cfg.usize_at("pipeline.background_frames", out.background_frames);
         out.drift = crate::multiview::drift::DriftCfg::from_config(cfg);
+        out.cups = cfg
+            .get("assay")
+            .and_then(|a| a.get("cups"))
+            .and_then(|c| c.as_list())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|cup| {
+                let c = cup.get("center")?.f64_list();
+                let r = cup.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.08);
+                let h = cup.get("height").and_then(|v| v.as_f64()).unwrap_or(0.15);
+                (c.len() == 2).then_some((c[0], c[1], r, h))
+            })
+            .collect();
         out.foreground_diff =
             cfg.f64_at("pipeline.foreground_diff", f64::from(out.foreground_diff)) as f32;
         out.min_foreground = cfg.f64_at("pipeline.min_foreground", out.min_foreground);
@@ -239,7 +256,7 @@ struct Net {
 pub struct Pipeline {
     /// The `pipeline:` block these networks run under.
     pub cfg: PipelineCfg,
-    tracker_cfg: TrackerConfig,
+    pub(crate) tracker_cfg: TrackerConfig,
     detector: Net,
     pose: Net,
     temporal: Option<Model>,

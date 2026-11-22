@@ -51,8 +51,6 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
@@ -170,8 +168,6 @@ jobs:
           - {platform: windows-x86_64, os: windows-2022, python: '3.13'}
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -204,8 +200,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - run: |
           python3 scripts/package_release.py models --out dist/models
           cp LICENSE dist/models/

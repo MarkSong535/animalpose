@@ -83,7 +83,7 @@ struct GlassGroup<Content: View>: View {
 /// Open panels and Finder.
 @MainActor
 enum Files {
-    static let videoTypes: [UTType] = ["mp4", "avi", "mov", "mkv", "mpg", "mpeg", "m4v", "wmv"]
+    static let videoTypes: [UTType] = ["mp4", "avi", "mov", "mkv", "mpg", "mpeg", "m4v", "wmv", "webm", "ogv"]
         .compactMap { UTType(filenameExtension: $0) }
 
     /// Videos and folders of videos, several at once.

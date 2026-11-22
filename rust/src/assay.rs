@@ -20,9 +20,12 @@
 
 pub mod arena;
 pub mod arena_model;
+pub mod cage;
 pub mod config;
 pub mod features;
 pub mod input;
+pub mod learned;
+pub mod learned_train;
 pub mod maze;
 pub mod modules;
 pub mod motion;

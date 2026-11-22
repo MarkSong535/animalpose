@@ -20,8 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -56,8 +54,6 @@ jobs:
         python-version: ["3.11"]
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -97,8 +93,6 @@ jobs:
             runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-ffmpeg
       - name: Install Rust toolchain
         run: rustup toolchain install stable --component rustfmt --component clippy
@@ -133,8 +127,6 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-ffmpeg
       - name: Install Rust toolchain
         run: rustup toolchain install stable --component clippy
@@ -166,8 +158,6 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v7
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-ffmpeg
       - name: Install Rust toolchain
         run: rustup toolchain install stable --component llvm-tools-preview

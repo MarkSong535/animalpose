@@ -10,10 +10,10 @@ app share one set of configs and checkpoints.
 
 ```mermaid
 flowchart LR
-  V[Video] --> D[Detect] --> P["Pose<br/>(25 keypoints)"] --> T[Track] --> R[Refine] --> B[Behavior]
+  V[Video] --> D[Detect] --> P["Pose"] --> T[Track] --> R[Refine] --> B[Behavior]
   R --> A["Assay<br/>(experiment rules)"]
   subgraph Multiview
-    C["Camera model<br/>+ drift correction"] --> F["Fuse views<br/>→ 3D"]
+    C["Camera model<br/> and <br/> drift correction"] --> F["Fuse views<br/>into 3D"]
   end
   T --> F --> B
   F --> A
@@ -26,10 +26,9 @@ detection, top-down pose, Kalman + Hungarian tracking, LSTM refinement and TCN b
 
 Needs FFmpeg (`ffmpeg`, `ffprobe`) for video: on `PATH`, or beside the app (e.g. `ffmpeg.exe` and
 `ffprobe.exe` in the Windows app's folder). The desktop apps on GitHub Releases ship the general
-models and sample profiles; a checkout needs Git LFS for the general weights in `weights/`.
+models and sample profiles; a checkout has them too (`weights/`, `samples/`; plain git, no Git LFS).
 
 ```bash
-git lfs pull
 pip install animalpose                                     # Python 3.10+; from a checkout: pip install -e ".[dev]"
 animalpose predict --video myvideo.mp4 --out outputs/run
 ```
@@ -61,7 +60,12 @@ fade after 5 seconds (hover to keep one).
 
 - **Profiles** (Settings → Profiles) bundle a config, the models, the recording stages, the camera
   model and camera names. Switch from the sidebar; right-click a profile to **Duplicate** or **Delete**.
-  The sample profiles in `samples/` (with their networks and camera models) install on first launch.
+  The apps install **Default** (the general pipeline) and one test profile per experiment — **3 Chamber
+  Test**, **Open Field Test**, **Plus Maze Test**, **Grooming Test** — on launch (`samples/`, with their networks).
+  Every lab rig's profile comes as a separate **profile pack**: `profile-pack/` in a checkout, or
+  `animalpose-profiles-v<version>.zip` from a release. Install it from Settings → Library → Import →
+  **Profile Pack…** (the folder) or **Profile Pack (.zip)…**; profiles you edited are kept. Profiles an older
+  app installed and no longer ships are removed on launch unless you changed them.
 - **Live**: select cameras and press **Preview**. Each tile's label ("Camera 1", "Camera 2", …) is
   editable and becomes the clip's name, so processing knows which view is which. **Timed** (red)
   records the profile's stages (e.g. Accustomization, then Experiment; **Wait for Continue** splits a
@@ -89,13 +93,19 @@ Python (`animalpose …`) and Rust (`rust/target/release/animalpose …`) take t
 | Command | What it does |
 |---|---|
 | `predict` | `--video` (file or frame folder), `--views` + `--cameras` for 3D, or `--synthetic` |
-| `train`, `finetune` | detector, pose, temporal and behavior networks |
+| `train`, `finetune` | detector, pose, temporal and behavior networks; `train arena` fits an arena detector from labelled frames |
 | `label` | pseudo-label unlabeled recordings |
 | `behavior` | `cluster`, `name`, `label`, `plot` |
-| `assay` | rerun experiment rules on finished analyses, no networks (Rust) |
+| `assay` | rerun experiment rules on finished analyses, no pose networks (`--config`, `--analysis`, `--video`, `--zones`, `--set`, `--force`) |
+| `learned train` | fit the assay's learned social/grooming classifier on labelled frames (`--labels`, `--out`, `--cv`) |
 | `data` | `audit`, `calibrate` (camera model from landmarks), `convert`, `prepare`, `download` |
 | `eval` | metrics and benchmarks (AP, PCK, MOTA/IDF1, F1) |
 | `export` | `safetensors`, `import-safetensors` (Python also ONNX / TorchScript) |
+| `version` | print the version |
+
+What only one side does: Python's `fixtures` writes the reference files the Rust tests read; Rust's
+`eval real-tracks` and `behavior sessions` refuse (they read DeepLabCut HDF5 tables and pandas pickles,
+which need C libraries), and Rust's `export models` refuses (TorchScript and ONNX are Python's).
 
 ## Configs
 
@@ -136,7 +146,7 @@ reference; a camera moved to another place needs a new calibration.
 | `src/animalpose/` | Python reference: models, training, pipeline, multiview, CLI |
 | `rust/src/` | `tensor`, `models`, `algos`, `data`, `multiview`, `assay`, `eval`, `cli`, `app` (shared engine), `gui`, `ffi` |
 | `macos/` | SwiftUI app over the engine's C interface (`rust/src/ffi.rs`) |
-| `configs/`, `weights/`, `samples/` | configs and arenas, the four general checkpoints, bundled sample profiles |
+| `configs/`, `weights/`, `samples/`, `profile-pack/` | configs and arenas, the four general checkpoints, the apps' profiles, every rig's profile |
 
 ```bash
 pytest -q -m "not slow"                       # Python; CI also runs the slow tests with coverage
@@ -147,7 +157,7 @@ cargo clippy --features ffi --all-targets -- -D warnings
 ```
 
 Python is the reference: Rust tests compare against torch/NumPy dumps in `tests/fixtures` (networks
-within 5e-5, pipeline keypoints within 1e-3 px, checkpoints bit-exact), and intentional differences
+within 2e-4, pipeline keypoints within 1e-3 px, checkpoints bit-exact), and intentional differences
 are marked `// differs from Python:`. Rust features: `app` (engine), `gui` (egui window, includes
 `mps`), `ffi` (static library for the macOS app), `mps` (Metal). `rust-toolchain.toml` pins 1.100.0;
 the minimum supported Rust is 1.77. Rebuild the sample profiles with `scripts/build_samples.py`, and
@@ -158,4 +168,6 @@ publishes them to GitHub Releases and PyPI (trusted publisher: `release.yml`, en
 
 ## License
 
-GPL-3.0-only. Datasets and pretrained weights may have separate licenses.
+GPL-3.0-only for the code.
+
+All Rights Reserved for the models, datasets, and pretrained networks. You may not use them for commercial purposes without a separate license.

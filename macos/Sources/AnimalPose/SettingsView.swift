@@ -70,6 +70,17 @@ struct ImportMenu: View {
                     engine.importItem("folder", url)
                 }
             }
+            Divider()
+            Button("Profile Pack…") {
+                if let url = Files.chooseFolder(title: "Install a Profile Pack", prompt: "Install") {
+                    engine.importItem("profiles", url)
+                }
+            }
+            Button("Profile Pack (.zip)…") {
+                if let url = Files.chooseFile(title: "Install a Profile Pack", extensions: ["zip"]) {
+                    engine.importItem("profiles", url)
+                }
+            }
         }
         .fixedSize()
     }

@@ -104,9 +104,12 @@ pub fn epipolar_cost_with(
     median(&mut d)
 }
 
-/// `_overlap`: more than `tolerance` (2) frames in common.
+/// `_overlap`: seen together in more than `tolerance` (2) frames and more than `share` (2 %) of
+/// the shorter track's: two pieces of one animal may share a few frames (a brief double
+/// detection), two animals share many.
 fn overlap(a: &ViewTrack, b: &ViewTrack) -> bool {
-    intersect(&a.frames, &b.frames).len() > 2
+    let common = intersect(&a.frames, &b.frames).len() as f64;
+    common > 2f64.max(0.02 * a.frames.len().min(b.frames.len()) as f64)
 }
 
 /// Global ids by `(view, track_id)`, `fuse_identities`' return value.

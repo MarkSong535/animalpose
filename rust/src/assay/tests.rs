@@ -371,6 +371,265 @@ fn motion_counts_changing_pixels_inside_the_outline() {
     let _ = std::fs::remove_file(&video);
 }
 
+/// One animal's 25 keypoints per frame from its nose and heading (60 px nose to tail base); NaN
+/// where `pose` is `None`.
+fn body_track(pose: impl Fn(usize) -> Option<([f64; 2], [f64; 2])>) -> Vec<[f64; 2]> {
+    let k = CANONICAL_NAMES.len();
+    let idx = |n: &str| CANONICAL_NAMES.iter().position(|m| *m == n).unwrap();
+    let mut kp = vec![[f64::NAN; 2]; FRAMES * k];
+    for t in 0..FRAMES {
+        let Some((nose, d)) = pose(t) else { continue };
+        let back = |s: f64| [nose[0] - s * d[0], nose[1] - s * d[1]];
+        let side = |s: f64, w: f64| [nose[0] - s * d[0] - w * d[1], nose[1] - s * d[1] + w * d[0]];
+        for (name, p) in [
+            ("nose", nose),
+            ("head_center", back(6.0)),
+            ("left_ear", side(8.0, -4.0)),
+            ("right_ear", side(8.0, 4.0)),
+            ("neck", back(12.0)),
+            ("spine_upper", back(20.0)),
+            ("spine_mid", back(30.0)),
+            ("spine_lower", back(45.0)),
+            ("tail_base", back(60.0)),
+        ] {
+            kp[t * k + idx(name)] = p;
+        }
+    }
+    kp
+}
+
+fn write_two_tracks(dir: &Path, tracks: &[Vec<[f64; 2]>]) {
+    let k = CANONICAL_NAMES.len();
+    let arr = |shape: Vec<usize>, v: Vec<f64>| {
+        Member::Npy(NpyArray {
+            shape,
+            data: NpyData::Float(v.iter().map(|x| *x as f32).collect()),
+        })
+    };
+    let mut members = vec![
+        (
+            "times".to_owned(),
+            arr(vec![FRAMES], (0..FRAMES).map(|t| t as f64 / FPS).collect()),
+        ),
+        (
+            "keypoint_names".to_owned(),
+            Member::Npy(NpyArray {
+                shape: vec![k],
+                data: NpyData::Text(CANONICAL_NAMES.map(str::to_owned).to_vec()),
+            }),
+        ),
+    ];
+    for (i, kp) in tracks.iter().enumerate() {
+        let id = i + 1;
+        members.extend([
+            (
+                format!("track{id}_frames"),
+                Member::Npy(NpyArray {
+                    shape: vec![FRAMES],
+                    data: NpyData::Int((0..FRAMES as i64).collect()),
+                }),
+            ),
+            (
+                format!("track{id}_keypoints"),
+                arr(
+                    vec![FRAMES, k, 2],
+                    kp.iter().flat_map(|p| [p[0], p[1]]).collect(),
+                ),
+            ),
+            (
+                format!("track{id}_conf"),
+                arr(vec![FRAMES, k], vec![0.9; FRAMES * k]),
+            ),
+        ]);
+    }
+    write_npz(dir.join("tracks.npz"), &members).unwrap();
+}
+
+/// A three-chamber session seen only from above (600 × 480 px floor, cups L and R of radius
+/// 48 px): the test mouse sniffs cup L for 3 s, walks away, stands beside cup R with its head
+/// turned away for 1 s, sniffs cup R for 2 s, then walks onto cup R (nose over the wire first,
+/// then the body on top). A caged mouse sits under cup L, seen in 70 % of frames; the tracker
+/// swaps the two identities for a while, which must not matter. The distance rule is checked
+/// first (the learned classifier off), then the learned classifier's columns.
+#[test]
+fn a_three_chamber_run_scores_cup_investigation_from_the_top_view() {
+    let root = std::env::temp_dir().join(format!("animalpose-social-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("session-analysis");
+    std::fs::create_dir_all(&dir).unwrap();
+    let test = body_track(|t| {
+        Some(match t {
+            0..=89 => ([158.0, 240.0], [-1.0, 0.0]),
+            90..=149 => ([200.0 + 200.0 * (t - 90) as f64 / 60.0, 100.0], [1.0, 0.0]),
+            150..=179 => ([500.0, 182.0], [1.0, 0.0]),
+            180..=239 => ([500.0, 182.0], [0.0, 1.0]),
+            _ => ([500.0, 182.0 + 4.4 * (t - 240).min(20) as f64], [0.0, 1.0]),
+        })
+    });
+    let caged = body_track(|t| (t % 10 < 7).then_some(([115.0, 240.0], [1.0, 0.0])));
+    // The tracker hands the identities over between frames 100 and 200.
+    let k = CANONICAL_NAMES.len();
+    let (mut a, mut b) = (test.clone(), caged.clone());
+    for t in 100..200 {
+        a[t * k..(t + 1) * k].copy_from_slice(&caged[t * k..(t + 1) * k]);
+        b[t * k..(t + 1) * k].copy_from_slice(&test[t * k..(t + 1) * k]);
+    }
+    // A second caged mouse sits under cup R (both cups occupied, as in a social-novelty trial).
+    let caged_r = body_track(|t| (t % 10 < 6).then_some(([485.0, 240.0], [1.0, 0.0])));
+    write_two_tracks(&dir, &[a, b, caged_r]);
+    let zones = root.join("zones");
+    std::fs::create_dir_all(&zones).unwrap();
+    let layout = Layout {
+        rig: "three_chamber".into(),
+        source: "manual".into(),
+        status: "ok".into(),
+        floor: vec![[0.0, 0.0], [600.0, 0.0], [600.0, 480.0], [0.0, 480.0]],
+        ..Layout::default()
+    };
+    std::fs::write(
+        zones.join("three_chamber.json"),
+        serde_json::to_vec(&layout).unwrap(),
+    )
+    .unwrap();
+    let mut cfg = defaults("three_chamber");
+    assert!(cfg.runs("social"));
+    assert!(
+        cfg.learned.enabled,
+        "the learned classifier is on by default"
+    );
+    cfg.learned.enabled = false;
+    cfg.arena.width = 0.8;
+    cfg.cups = ["L", "R"]
+        .iter()
+        .zip([-1.0 / 3.0, 1.0 / 3.0])
+        .map(|(name, x)| super::config::Cup {
+            name: (*name).into(),
+            center: [x, 0.0],
+            radius: 0.08,
+            height: 0.15,
+        })
+        .collect();
+    let opts = Options {
+        zones_dir: &zones,
+        video: None,
+        models: Vec::new(),
+        config: serde_json::json!({"assay": {"experiment": "three_chamber"}}),
+        force: false,
+    };
+    let report = run_dir(&dir, &cfg, &opts).unwrap();
+    assert!(report.ran);
+    assert!(
+        report.notes.iter().any(|n| n.contains("contact: needs 3D")),
+        "{:?}",
+        report.notes
+    );
+
+    let csv = std::fs::read_to_string(dir.join("assay/behavior_v3.csv")).unwrap();
+    let rows: Vec<Vec<&str>> = csv.lines().map(|l| l.split(',').collect()).collect();
+    let col = |name: &str| {
+        rows[0]
+            .iter()
+            .position(|h| *h == name)
+            .unwrap_or_else(|| panic!("no column {name}"))
+    };
+    let (beh, sl, sr, gap) = (
+        col("behavior"),
+        col("social_L"),
+        col("social_R"),
+        col("nose_cup_L_BL"),
+    );
+    assert_eq!(rows[1 + 45][beh], "social");
+    assert_eq!(rows[1 + 45][sl], "1");
+    let g: f64 = rows[1 + 45][gap].parse().unwrap();
+    assert!((g - 10.0 / 60.0).abs() < 0.01, "nose to cup L {g} BL");
+    assert_eq!(rows[1 + 120][beh], "other", "walking away");
+    assert_eq!(rows[1 + 165][sr], "0", "beside the cup, head turned away");
+    assert_eq!(rows[1 + 165][col("faces_cup_R")], "0");
+    assert_eq!(rows[1 + 210][sr], "1");
+    assert_eq!(rows[1 + 270][sr], "0", "on top of the cup");
+
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("assay/run_manifest.json")).unwrap())
+            .unwrap();
+    let s = &manifest["summary"];
+    let secs = |key: &str| s[key].as_f64().unwrap_or_else(|| panic!("no {key} in {s}"));
+    assert!((secs("social_L_s") - 3.0).abs() < 0.2, "{s}");
+    // 2 s sniffing, then ~0.3 s with the nose over the wire before the body is on the cup.
+    assert!((secs("social_R_s") - 2.3).abs() < 0.25, "{s}");
+    assert_eq!(s["social_L_bouts"], 1);
+    assert_eq!(s["social_R_bouts"], 1);
+    assert_eq!(s["social_cup_L"], "occupied");
+    assert_eq!(s["social_cup_R"], "occupied");
+    assert!(
+        s["sociability_index"].is_null(),
+        "no empty cup to compare with: {s}"
+    );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("test animal: the animal outside the cups")),
+        "{:?}",
+        report.notes
+    );
+
+    // With cup R empty there is no one to investigate there: no social frame at R.
+    let mut empty_r = cfg.clone();
+    empty_r.social.occupied = "L".into();
+    let forced = Options {
+        force: true,
+        ..opts
+    };
+    assert!(run_dir(&dir, &empty_r, &forced).unwrap().ran);
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("assay/run_manifest.json")).unwrap())
+            .unwrap();
+    let s = &manifest["summary"];
+    assert_eq!(s["social_cup_R"], "empty");
+    assert_eq!(s["social_R_s"].as_f64(), Some(0.0), "{s}");
+    assert_eq!(s["sociability_index"].as_f64(), Some(1.0), "{s}");
+
+    // The learned classifier (the built-in model): its calls and probabilities per frame, the
+    // rules kept beside them, and still no social frame at the empty cup.
+    let mut learned = empty_r.clone();
+    learned.learned.enabled = true;
+    let report = run_dir(&dir, &learned, &forced).unwrap();
+    assert!(
+        report.notes.iter().any(|n| n.starts_with("learned: ")),
+        "{:?}",
+        report.notes
+    );
+    let csv = std::fs::read_to_string(dir.join("assay/behavior_v3.csv")).unwrap();
+    let rows: Vec<Vec<&str>> = csv.lines().map(|l| l.split(',').collect()).collect();
+    let col = |name: &str| {
+        rows[0]
+            .iter()
+            .position(|h| *h == name)
+            .unwrap_or_else(|| panic!("no column {name} in {:?}", rows[0]))
+    };
+    let (call, ps, pg, pn) = (
+        col("learned"),
+        col("p_social"),
+        col("p_grooming"),
+        col("p_nothing"),
+    );
+    for name in ["social_rule_L", "social_rule_R", "grooming_rule"] {
+        col(name);
+    }
+    let sr = col("social_R");
+    for row in &rows[1..] {
+        assert_ne!(row[sr], "1", "social at the empty cup R");
+        if ["social", "grooming", "nothing"].contains(&row[call]) {
+            let p: f64 = [ps, pg, pn]
+                .iter()
+                .map(|c| row[*c].parse::<f64>().unwrap())
+                .sum();
+            assert!((p - 1.0).abs() < 1e-3, "probabilities sum to {p}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `configs/assay_example.yaml` lists every key at its default.
 #[test]
 fn the_example_config_spells_out_the_defaults() {

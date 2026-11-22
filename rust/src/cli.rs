@@ -13,6 +13,7 @@ pub mod data_cmd;
 pub mod download;
 pub mod eval_cmd;
 pub mod export_cmd;
+pub mod learned_cmd;
 pub mod overlay;
 pub mod pairs;
 pub mod predict;
@@ -72,7 +73,9 @@ pub fn command() -> Command {
                         .trailing_var_arg(true)
                         .value_name("KEY=VALUE")
                         .help("dotted overrides, e.g. train.steps=200"),
-                ),
+                )
+                .subcommand(train::arena::command())
+                .subcommand_negates_reqs(true),
         )
         .subcommand(
             Command::new("predict")
@@ -148,6 +151,7 @@ pub fn command() -> Command {
                 ),
         )
         .subcommand(assay_cmd::command())
+        .subcommand(learned_cmd::command())
         .subcommand(data_cmd::command())
         .subcommand(eval_cmd::command())
         .subcommand(export_cmd::command());
@@ -185,6 +189,9 @@ pub fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(("train", t)) => {
+            if let Some(("arena", a)) = t.subcommand() {
+                return train::arena::run_cli(a);
+            }
             let model = t
                 .get_one::<String>("model")
                 .context("`crate::cli::train` needs the network to build")?;
@@ -276,6 +283,7 @@ pub fn run(args: &[String]) -> Result<()> {
             )
         }
         Some(("assay", m)) => assay_cmd::run(m),
+        Some(("learned", m)) => learned_cmd::run(m),
         #[cfg(feature = "app")]
         Some(("samples", m)) => run_samples(m),
         Some(("data", m)) => data_cmd::run(m),

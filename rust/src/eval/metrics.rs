@@ -92,7 +92,11 @@ fn argmax(v: &[f64]) -> usize {
 ///
 /// `pred` / `gt` hold `norm.len() * k` points, `mask` as many flags.
 pub fn pck(pred: &[[f64; 2]], gt: &[[f64; 2]], mask: &[bool], norm: &[f64], alpha: f64) -> f64 {
-    let k = if norm.is_empty() { 0 } else { pred.len() / norm.len() };
+    let k = if norm.is_empty() {
+        0
+    } else {
+        pred.len() / norm.len()
+    };
     let mut hits = 0usize;
     let mut total = 0usize;
     for (i, ((p, g), m)) in pred.iter().zip(gt).zip(mask).enumerate() {
@@ -267,7 +271,9 @@ pub fn f1_scores(pred: &[usize], gt: &[usize], n_classes: usize) -> F1Scores {
     for (p, g) in pred.iter().zip(gt) {
         cm[*g][*p] += 1;
     }
-    let col: Vec<i64> = (0..n_classes).map(|j| cm.iter().map(|r| r[j]).sum()).collect();
+    let col: Vec<i64> = (0..n_classes)
+        .map(|j| cm.iter().map(|r| r[j]).sum())
+        .collect();
     let row: Vec<i64> = cm.iter().map(|r| r.iter().sum()).collect();
     let tp: Vec<f64> = (0..n_classes).map(|i| cm[i][i] as f64).collect();
     let f1: Vec<f64> = (0..n_classes)
@@ -277,7 +283,10 @@ pub fn f1_scores(pred: &[usize], gt: &[usize], n_classes: usize) -> F1Scores {
             2.0 * prec * rec / f64::max(prec + rec, 1e-9)
         })
         .collect();
-    let present: Vec<f64> = (0..n_classes).filter(|i| row[*i] > 0).map(|i| f1[i]).collect();
+    let present: Vec<f64> = (0..n_classes)
+        .filter(|i| row[*i] > 0)
+        .map(|i| f1[i])
+        .collect();
     let total: i64 = row.iter().sum();
     F1Scores {
         macro_f1: if present.is_empty() {
@@ -417,18 +426,37 @@ mod tests {
     #[test]
     fn average_precision_is_one_when_the_box_matches_and_zero_below_the_threshold() {
         let gt = vec![vec![BOX]];
-        assert!(close(average_precision(&[vec![BOX]], &[vec![0.9]], &gt, 0.5), 1.0));
+        assert!(close(
+            average_precision(&[vec![BOX]], &[vec![0.9]], &gt, 0.5),
+            1.0
+        ));
         let shifted = [4.0, 0.0, 14.0, 10.0]; // IoU 60/140 = 0.43
-        assert!(close(average_precision(&[vec![shifted]], &[vec![0.9]], &gt, 0.5), 0.0));
-        assert!(close(average_precision(&[vec![shifted]], &[vec![0.9]], &gt, 0.4), 1.0));
+        assert!(close(
+            average_precision(&[vec![shifted]], &[vec![0.9]], &gt, 0.5),
+            0.0
+        ));
+        assert!(close(
+            average_precision(&[vec![shifted]], &[vec![0.9]], &gt, 0.4),
+            1.0
+        ));
     }
 
     #[test]
     fn average_precision_is_the_area_under_the_interpolated_precision_recall_curve() {
         let gt = vec![vec![BOX, [50.0, 50.0, 60.0, 60.0]]];
-        let preds = vec![vec![BOX, [20.0, 20.0, 24.0, 24.0], [50.0, 50.0, 60.0, 60.0]]];
-        assert!(close(average_precision(&preds, &[vec![0.9, 0.7, 0.5]], &gt, 0.5), 5.0 / 6.0));
-        assert!(close(average_precision(&[vec![BOX, BOX]], &[vec![0.9, 0.8]], &gt, 0.5), 0.5));
+        let preds = vec![vec![
+            BOX,
+            [20.0, 20.0, 24.0, 24.0],
+            [50.0, 50.0, 60.0, 60.0],
+        ]];
+        assert!(close(
+            average_precision(&preds, &[vec![0.9, 0.7, 0.5]], &gt, 0.5),
+            5.0 / 6.0
+        ));
+        assert!(close(
+            average_precision(&[vec![BOX, BOX]], &[vec![0.9, 0.8]], &gt, 0.5),
+            0.5
+        ));
     }
 
     #[test]
@@ -436,10 +464,19 @@ mod tests {
         let gt = vec![vec![BOX], vec![]];
         let (perfect, spurious) = (vec![BOX], vec![[80.0, 80.0, 90.0, 90.0]]);
         let both = [perfect.clone(), spurious.clone()];
-        assert!(close(average_precision(&both, &[vec![0.99], vec![0.5]], &gt, 0.5), 1.0));
-        assert!(close(average_precision(&both, &[vec![0.5], vec![0.99]], &gt, 0.5), 0.5));
+        assert!(close(
+            average_precision(&both, &[vec![0.99], vec![0.5]], &gt, 0.5),
+            1.0
+        ));
+        assert!(close(
+            average_precision(&both, &[vec![0.5], vec![0.99]], &gt, 0.5),
+            0.5
+        ));
         let junk = [spurious.clone(), spurious];
-        assert!(close(average_precision(&junk, &[vec![0.9], vec![0.8]], &gt, 0.5), 0.0));
+        assert!(close(
+            average_precision(&junk, &[vec![0.9], vec![0.8]], &gt, 0.5),
+            0.0
+        ));
         assert!(average_precision(&[vec![]], &[vec![]], &[vec![]], 0.5).is_nan());
     }
 
@@ -459,7 +496,10 @@ mod tests {
         let gt = [[0.0, 0.0]; 3];
         let pred = [[3.0, 0.0], [0.0, 4.0], [f64::NAN, 1.0]];
         assert!(close(rmse(&pred, &gt, &[true; 3]), 12.5f64.sqrt()));
-        assert!(close(rmse(&pred, &gt, &[true, true, false]), 12.5f64.sqrt()));
+        assert!(close(
+            rmse(&pred, &gt, &[true, true, false]),
+            12.5f64.sqrt()
+        ));
         assert!(close(rmse(&pred, &gt, &[false, true, false]), 4.0));
         assert!(rmse(&pred, &gt, &[false; 3]).is_nan());
     }
@@ -481,7 +521,13 @@ mod tests {
     #[test]
     fn tracking_metrics_count_misses_and_spurious_boxes() {
         let (a, b, junk) = (BOX, [50.0, 50.0, 60.0, 60.0], [90.0, 90.0, 95.0, 95.0]);
-        let m = tracking_metrics(&[vec![0, 1]], &[vec![a, b]], &[vec![1, 2]], &[vec![a, junk]], 0.5);
+        let m = tracking_metrics(
+            &[vec![0, 1]],
+            &[vec![a, b]],
+            &[vec![1, 2]],
+            &[vec![a, junk]],
+            0.5,
+        );
         assert_eq!((m.fn_, m.fp, m.n_pred_ids), (1, 1, 2));
         assert!(close(m.mota, 0.0) && close(m.idf1, 0.5));
         let empty = tracking_metrics(&[vec![0]], &[vec![a]], &[vec![]], &[vec![]], 0.5);
@@ -504,9 +550,15 @@ mod tests {
     fn linear_interpolate_fills_gaps_straight_line_and_holds_the_ends() {
         let (t, k) = (5, 2);
         let mut x = vec![0.0; t * k];
-        for (tt, (a, b)) in [(0.0, 7.0), (5.0, 1.0), (10.0, 2.0), (30.0, 30.0), (40.0, 40.0)]
-            .iter()
-            .enumerate()
+        for (tt, (a, b)) in [
+            (0.0, 7.0),
+            (5.0, 1.0),
+            (10.0, 2.0),
+            (30.0, 30.0),
+            (40.0, 40.0),
+        ]
+        .iter()
+        .enumerate()
         {
             x[tt * k] = *a;
             x[tt * k + 1] = *b;
@@ -540,7 +592,11 @@ mod tests {
     fn pinned_against_a_python_run() {
         // Three images (one without predictions), and AUROC with ties across the two sides.
         let preds = vec![
-            vec![[0.0, 0.0, 10.0, 10.0], [1.0, 1.0, 11.0, 11.0], [30.0, 30.0, 40.0, 42.0]],
+            vec![
+                [0.0, 0.0, 10.0, 10.0],
+                [1.0, 1.0, 11.0, 11.0],
+                [30.0, 30.0, 40.0, 42.0],
+            ],
             vec![[5.0, 5.0, 15.0, 17.0]],
             vec![],
         ];
@@ -550,8 +606,14 @@ mod tests {
             vec![[4.0, 6.0, 14.0, 16.0]],
             vec![[0.0, 0.0, 5.0, 5.0]],
         ];
-        assert!(close(average_precision(&preds, &scores, &gts, 0.5), PY_AP50));
-        assert!(close(average_precision(&preds, &scores, &gts, 0.75), PY_AP75));
+        assert!(close(
+            average_precision(&preds, &scores, &gts, 0.5),
+            PY_AP50
+        ));
+        assert!(close(
+            average_precision(&preds, &scores, &gts, 0.75),
+            PY_AP75
+        ));
         let pos = [0.9, 0.3, 0.75, 0.75, 0.2];
         let neg = [0.1, 0.75, 0.4, 0.3];
         assert!(close(auroc(&pos, &neg), PY_AUROC));

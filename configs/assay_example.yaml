@@ -16,8 +16,8 @@ extends: pipeline.yaml
 assay:
   # open_field | plus_maze | three_chamber | grooming, or any name with `modules` listed.
   experiment: open_field
-  # The rules to run (the preset's list when left out): open_field, plus_maze, contact, zones,
-  # grooming, rearing.
+  # The rules to run (the preset's list when left out): open_field, plus_maze, contact, social,
+  # zones, grooming, rearing.
   # modules: [open_field, grooming, rearing]
   # Behavior states, highest priority first; states not listed come after, in module order.
   priority: [mutual_contact, social, grooming, rearing]
@@ -40,11 +40,32 @@ assay:
     sensitivity_bl: [0.10, 0.20, 0.30]
     min_bout_s: 0.2
     merge_gap_s: 0.2
+  # Investigating a cup, from the top view (or 3D): the nose within dist_bl of the cup's wire
+  # with the head turned to the cup, and not standing on it. Works with one camera.
+  social:
+    dist_bl: 0.25            # nose to wire, enter (about 2 cm for an adult mouse)
+    exit_factor: 1.5         # leave above dist_bl × exit_factor
+    facing_deg: 60
+    min_bout_s: 0.2
+    merge_gap_s: 0.2
+    occupied: ""             # cups holding an animal (L, "L,R" or none); empty measures them (side view) or uses the tracks under the cups
   cage:
     occupied_frac: 0.20
     kp_conf: 0.5
     ear_conf: 0.3
     inside_frac: 0.5         # share of its frames a side track spends in a cup to be its animal
+    # Side view (multiview): a cup holds an animal when the median share of its interior darker
+    # than dark_rel × the grey around it, over `frames` frames, is above occupied_dark.
+    dark_rel: 0.5
+    occupied_dark: 0.28
+    frames: 200
+  # The learned classifier of the free animal (three-chamber box with cups): social (investigating
+  # a cup that holds an animal), grooming, or nothing, per frame. social and grooming come from it;
+  # the rules stay as social_rule_* and grooming_rule. Trained on side-view-checked clips.
+  learned:
+    enabled: true
+    model: ""                # a model file; empty uses the built-in three-chamber model
+    export: false            # also write learned_features.csv (the window features), for training
   maze:
     bg_frames: 200
     axis_tol_deg: 10

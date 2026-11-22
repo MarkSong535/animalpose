@@ -144,6 +144,8 @@ enum Selection {
     Model,
     Config,
     ImportFolder,
+    ProfilePack,
+    ProfilePackZip,
 }
 
 type Picked = Pin<Box<dyn Future<Output = Vec<PathBuf>>>>;
@@ -311,6 +313,15 @@ impl App {
                     .pick_file(),
             ),
             Selection::ImportFolder => picked_one(dialog.set_title("Import Folder").pick_folder()),
+            Selection::ProfilePack => {
+                picked_one(dialog.set_title("Install a Profile Pack").pick_folder())
+            }
+            Selection::ProfilePackZip => picked_one(
+                dialog
+                    .set_title("Install a Profile Pack")
+                    .add_filter("Profile pack", &["zip"])
+                    .pick_file(),
+            ),
         };
         self.picker = Some(Picker { selection, result });
     }
@@ -358,6 +369,9 @@ impl App {
             Selection::Model => engine.import(ImportKind::Model, path),
             Selection::Config => engine.import(ImportKind::Config, path),
             Selection::ImportFolder => engine.import(ImportKind::Folder, path),
+            Selection::ProfilePack | Selection::ProfilePackZip => {
+                engine.import(ImportKind::Profiles, path)
+            }
             Selection::Videos | Selection::VideoFolders | Selection::CameraModel => unreachable!(),
         }
     }
@@ -1266,6 +1280,13 @@ impl App {
                                 }
                                 if ui.button("Folder…").clicked() {
                                     pick = Some(Selection::ImportFolder);
+                                }
+                                ui.separator();
+                                if ui.button("Profile Pack…").clicked() {
+                                    pick = Some(Selection::ProfilePack);
+                                }
+                                if ui.button("Profile Pack (.zip)…").clicked() {
+                                    pick = Some(Selection::ProfilePackZip);
                                 }
                             },
                         );

@@ -161,3 +161,40 @@ def _names(tree: ast.Module) -> set[str]:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             found.add(node.target.id)
     return found
+
+
+def test_a_command_module_must_name_itself_exist_and_run(tmp_path):
+    from animalpose.cli.base import _lazy_run
+
+    (pkg := tmp_path / "oddgroup").mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "nameless.py").write_text('"""No NAME here."""\nNAME = 3\n')
+    sys.path.insert(0, str(tmp_path))
+    with pytest.raises(ValueError, match="oddgroup.nameless defines no NAME string"):
+        module_name("oddgroup.nameless")
+    with pytest.raises(ImportError, match="command module oddgroup.missing not found"):
+        module_name("oddgroup.missing")
+    with pytest.raises(RuntimeError, match="oddgroup.nameless defines no run\\(args\\)"):
+        _lazy_run("oddgroup.nameless")(argparse.Namespace())
+
+
+def test_option_flags_follow_the_dataclass_fields():
+    from dataclasses import dataclass, field
+
+    from animalpose.cli.base import add_optionals, build
+
+    @dataclass
+    class Opts:
+        source: str
+        steps: int = 3
+        rate: "float" = 0.5
+        tags: list = field(default_factory=list, metadata={"nargs": "*"})
+        skipped: bool = False
+
+    parser = argparse.ArgumentParser(prog="t")
+    add_optionals(parser, Opts, skip=("skipped",))
+    with pytest.raises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+        parser.parse_args([])  # --source is required: it has no default
+    args = parser.parse_args(["--source", "a", "--steps", "7", "--rate", "0.25", "--tags", "x", "y"])
+    opts = build(Opts, args, skip=("skipped",))
+    assert opts == Opts(source="a", steps=7, rate=0.25, tags=["x", "y"]) and not hasattr(args, "skipped")

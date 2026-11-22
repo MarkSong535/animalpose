@@ -53,8 +53,11 @@ def epipolar_cost(a: ViewTrack, b: ViewTrack, cam_a: Camera, cam_b: Camera, conf
     return float(np.median(d))
 
 
-def _overlap(a: ViewTrack, b: ViewTrack, tolerance: int = 2) -> bool:
-    return len(np.intersect1d(a.frames, b.frames)) > tolerance
+def _overlap(a: ViewTrack, b: ViewTrack, tolerance: int = 2, share: float = 0.02) -> bool:
+    """Seen together in more than ``tolerance`` frames and more than ``share`` of the shorter track's:
+    two pieces of one animal may share a few frames (a brief double detection), two animals share many."""
+    common = len(np.intersect1d(a.frames, b.frames))
+    return common > max(tolerance, share * min(len(a.frames), len(b.frames)))
 
 
 def fuse_identities(tracks: list[ViewTrack], cameras: list[Camera], max_cost: float = 15.0,

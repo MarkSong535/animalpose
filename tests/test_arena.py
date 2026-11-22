@@ -82,3 +82,31 @@ def test_definitions_are_checked(tmp_path):
     bad.write_text("name: bad\norder: plus\npoints: [a, b, c, d]\n")
     with pytest.raises(ValueError, match="needs 8 points"):
         arena.load(bad)
+
+
+def test_definitions_with_unknown_orders_short_floors_or_thin_zones_are_refused(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    for text, message in (
+            ("order: star\npoints: [a, b, c]\n", "order 'star' is not one of"),
+            ("order: polygon\npoints: [a, b, c]\nfloor: [1, 2, 3]\n", "the floor needs 4 point references, it has 3"),
+            ("order: polygon\npoints: [a, b, c]\nzones:\n  - {name: z, kind: k, polygon: [1, 2]}\n",
+             "needs a name, a kind and at least 3 points"),
+            ("order: polygon\npoints: [a, b, c]\nzones:\n  - {name: z, kind: k, polygon: [1, 2, 'x']}\n",
+             "'x' is neither a point number nor 'a-b x c-d'")):
+        bad.write_text("name: bad\n" + text)
+        with pytest.raises(ValueError, match=message):
+            arena.load(bad)
+
+
+def test_crossing_references_of_parallel_lines_fall_back_to_the_midpoint():
+    defn = arena.Arena(name="sq", points=["a", "b", "c", "d"], order="polygon")
+    pts = [(0, 0), (10, 0), (0, 10), (10, 10)]
+    assert defn.resolve("1-2 x 3-4", pts) == (5.0, 5.0)  # two parallel edges
+    assert defn.resolve("1-4 x 2-3", pts) == (5.0, 5.0)  # the diagonals cross in the middle too
+    assert defn.resolve(2, pts) == (10.0, 0.0)
+
+
+def test_plus_corners_that_do_not_pair_into_arm_ends_are_refused():
+    ring = [(50 + 40 * math.cos(a), 50 + 40 * math.sin(a)) for a in (k * math.pi / 4 for k in range(8))]
+    with pytest.raises(ValueError, match="do not pair up into 4 arm ends"):
+        arena.order_plus(ring)

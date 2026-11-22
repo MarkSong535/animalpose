@@ -105,7 +105,8 @@ def main() -> None:
                      "err": tolist(err), "used": used.astype(int).tolist()}
 
     # ---------------------------------------------------------------- calibration
-    pts = np.concatenate([pose(a, t) for a in range(2) for t in (0, 20, 40)])[::5].copy()  # 30 points (contiguous: cv2 needs it)
+    # 30 points (contiguous: cv2 needs it)
+    pts = np.concatenate([pose(a, t) for a in range(2) for t in (0, 20, 40)])[::5].copy()
     obs = cams[2].project(pts) + noise((len(pts), 2), 0.2, 4.0)
     est = calibrate_dlt(pts, obs, cams[2].size, "angled")
     exact = calibrate_dlt(pts, cams[2].project(pts), cams[2].size, "angled")

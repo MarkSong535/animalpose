@@ -215,12 +215,12 @@ fn data_block(cfg: &Config) -> Value {
 }
 
 /// Dataset indices of 1-based training step `step`.
-fn batch_range(step: usize, bs: usize) -> Range<u64> {
+pub(super) fn batch_range(step: usize, bs: usize) -> Range<u64> {
     ((step - 1) * bs) as u64..(step * bs) as u64
 }
 
 /// Builds `range` with `workers` threads (`0` behaves like `1`, the main thread), keeping the order.
-fn build_items<T: Send>(
+pub(super) fn build_items<T: Send>(
     range: Range<u64>,
     workers: usize,
     item: &(dyn Fn(u64) -> Result<T> + Sync),
@@ -248,7 +248,7 @@ fn build_items<T: Send>(
 }
 
 /// Steps `1..=steps`, building the next batch on a background thread while the current one trains.
-fn run_steps<T: Send>(
+pub(super) fn run_steps<T: Send>(
     steps: usize,
     build: &(dyn Fn(usize) -> Result<Vec<T>> + Sync),
     mut train_step: impl FnMut(usize, Vec<T>) -> Result<()>,

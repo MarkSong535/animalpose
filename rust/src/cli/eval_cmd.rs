@@ -7,14 +7,22 @@
 //! | `cli/evaluate/real.py` | [`real`] |
 //! | `cli/evaluate/real_tracking.py` | [`real_tracking`] |
 //! | `cli/evaluate/benchmark.py` | [`benchmark`] |
+//! | `cli/evaluate/rat7m_3d.py` | [`crate::eval::rat7m`] |
+//! | `cli/evaluate/mirror_paws.py` / `mirror_videos.py` | [`crate::eval::mirror`] |
+//! | `cli/evaluate/blur.py` | [`crate::eval::blur`] |
+//! | `cli/evaluate/crim13_identity.py` | [`crate::eval::crim13`] |
+//! | `cli/evaluate/behavior_loao.py` | [`crate::eval::loao`] (session directories only) |
 //!
-//! `rat7m-3d`, `mirror-paws`, `mirror-videos`, `blur`, `crim13-identity`, `real-tracks` and
-//! `behavior-loao` are listed so `--help` shows the whole group, and refuse to run by name.
+//! `real-tracks` is listed so `--help` shows the whole group, and refuses to run by name: it reads
+//! home-cage DeepLabCut tracks through `data/tracks.py:load_sessions`, i.e. `pandas.read_hdf` on
+//! PyTables HDF5 files (chunked, compound-typed tables whose column index is a pickled attribute),
+//! for which the crate has no reader and wants no C library. For the same reason `behavior-loao`
+//! accepts only `--root none` with `--session-dirs`.
 //!
 //! Detection runs through [`crate::cli::predict::Pipeline::detect`] on the colour frame, pose through
 //! [`crate::eval::benchmark::PoseNet`] on colour crops, as the Python harnesses do. Checkpoints are
-//! read with [`crate::models::load`]. `// differs from Python:` `real-tracking` runs the whole
-//! [`crate::cli::predict::Pipeline`], which works on grey frames.
+//! read with [`crate::models::load`]. Videos are decoded by [`crate::data::video`] (`ffmpeg`), where
+//! Python uses `cv2.VideoCapture`; the two agree to a grey level or two.
 
 use crate::algos::background::{arena_roi, foreground_fraction, median_background, otsu_threshold};
 use crate::algos::blob::{blob_box, BlobOptions, BlobProposer};
@@ -37,34 +45,14 @@ use anyhow::{bail, Context, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::path::{Path, PathBuf};
 
-/// Checks with no Rust harness, and the Python module that runs them.
-const PYTHON_ONLY: [(&str, &str); 7] = [
-    (
-        "rat7m-3d",
-        "cli/evaluate/rat7m_3d.py (multi-view triangulation on Rat 7M video)",
-    ),
-    (
-        "mirror-paws",
-        "cli/evaluate/mirror_paws.py (mirror-mouse paw triangulation)",
-    ),
-    (
-        "mirror-videos",
-        "cli/evaluate/mirror_videos.py (mirror-mouse video tracking)",
-    ),
-    ("blur", "cli/evaluate/blur.py (degraded-image sweeps)"),
-    (
-        "crim13-identity",
-        "cli/evaluate/crim13_identity.py (identity over CRIM13 videos)",
-    ),
-    (
-        "real-tracks",
-        "cli/evaluate/real_tracks.py (tracks against CRIM13 labels)",
-    ),
-    (
-        "behavior-loao",
-        "cli/evaluate/behavior_loao.py (leave-one-animal-out training)",
-    ),
-];
+/// Checks with no Rust harness, the Python module that runs them, and why.
+const PYTHON_ONLY: [(&str, &str, &str); 1] = [(
+    "real-tracks",
+    "cli/evaluate/real_tracks.py (temporal and behavior models on home-cage DLC tracks)",
+    "its tracks are DeepLabCut .h5 files read by data/tracks.py:load_sessions through \
+     pandas.read_hdf: PyTables HDF5 tables (chunked datasets of a compound type, the column \
+     index a pickled attribute), which this crate cannot read without a C HDF5 library",
+)];
 
 /// The `eval` command group.
 pub fn command() -> Command {
@@ -72,11 +60,17 @@ pub fn command() -> Command {
         .about("score a model, with or without ground truth")
         .subcommand_required(true)
         .subcommand(real_command())
+        .subcommand(crate::eval::blur::command())
         .subcommand(unlabeled_command())
+        .subcommand(crate::eval::mirror::paws_command())
+        .subcommand(crate::eval::mirror::videos_command())
+        .subcommand(crate::eval::rat7m::command())
         .subcommand(real_tracking_command())
+        .subcommand(crate::eval::crim13::command())
+        .subcommand(crate::eval::loao::command())
         .subcommand(behavior_sessions_command())
         .subcommand(benchmark_command());
-    for (name, module) in PYTHON_ONLY {
+    for (name, module, _) in PYTHON_ONLY {
         cmd = cmd.subcommand(
             Command::new(name)
                 .about(format!("Python only: {module}"))
@@ -95,14 +89,20 @@ pub fn command() -> Command {
 pub fn run(m: &ArgMatches) -> Result<()> {
     match m.subcommand() {
         Some(("real", a)) => real(a),
+        Some(("blur", a)) => crate::eval::blur::run(a),
         Some(("unlabeled", a)) => unlabeled(a),
+        Some(("mirror-paws", a)) => crate::eval::mirror::run_paws(a),
+        Some(("mirror-videos", a)) => crate::eval::mirror::run_videos(a),
+        Some(("rat7m-3d", a)) => crate::eval::rat7m::run(a),
         Some(("real-tracking", a)) => real_tracking(a),
+        Some(("crim13-identity", a)) => crate::eval::crim13::run(a),
+        Some(("behavior-loao", a)) => crate::eval::loao::run(a),
         Some(("behavior-sessions", a)) => behavior_sessions(a),
         Some(("benchmark", a)) => benchmark(a),
-        Some((name, _)) => match PYTHON_ONLY.iter().find(|(n, _)| *n == name) {
-            Some((_, module)) => bail!(
+        Some((name, _)) => match PYTHON_ONLY.iter().find(|(n, _, _)| *n == name) {
+            Some((_, module, why)) => bail!(
                 "unsupported: `animalpose eval {name}` is run by src/animalpose/{module}, which \
-                 has no Rust counterpart; run it from the Python package"
+                 has no Rust counterpart: {why}; run it from the Python package"
             ),
             None => bail!("unknown eval check {name:?}"),
         },
@@ -112,11 +112,11 @@ pub fn run(m: &ArgMatches) -> Result<()> {
 
 // ---------------------------------------------------------------------------------- helpers
 
-fn s<'a>(m: &'a ArgMatches, k: &str) -> Option<&'a str> {
+pub(crate) fn s<'a>(m: &'a ArgMatches, k: &str) -> Option<&'a str> {
     m.get_one::<String>(k).map(String::as_str)
 }
 
-fn strings(m: &ArgMatches, k: &str) -> Vec<String> {
+pub(crate) fn strings(m: &ArgMatches, k: &str) -> Vec<String> {
     m.get_many::<String>(k)
         .into_iter()
         .flatten()
@@ -125,7 +125,7 @@ fn strings(m: &ArgMatches, k: &str) -> Vec<String> {
 }
 
 /// `--name` with `_` spelled `-` (clap needs the long name as a `'static` string).
-fn long_of(name: &'static str) -> &'static str {
+pub(crate) fn long_of(name: &'static str) -> &'static str {
     match name {
         "crop_size" => "crop-size",
         "min_seq" => "min-seq",
@@ -133,18 +133,24 @@ fn long_of(name: &'static str) -> &'static str {
         "n_videos" => "n-videos",
         "min_run" => "min-run",
         "w_app" => "w-app",
+        "max_groups" => "max-groups",
+        "min_dx" => "min-dx",
+        "match_thresh" => "match-thresh",
+        "min_matches" => "min-matches",
+        "max_dist" => "max-dist",
+        "behavior_conf" => "behavior-conf",
         other => other,
     }
 }
 
-fn opt_f64(name: &'static str, default: &'static str) -> Arg {
+pub(crate) fn opt_f64(name: &'static str, default: &'static str) -> Arg {
     Arg::new(name)
         .long(long_of(name))
         .default_value(default)
         .value_parser(clap::value_parser!(f64))
 }
 
-fn opt_usize(name: &'static str, default: &'static str) -> Arg {
+pub(crate) fn opt_usize(name: &'static str, default: &'static str) -> Arg {
     Arg::new(name)
         .long(long_of(name))
         .default_value(default)
@@ -152,7 +158,7 @@ fn opt_usize(name: &'static str, default: &'static str) -> Arg {
 }
 
 /// argparse's `BooleanOptionalAction`: `--long` and `--no-long`, the last one given wins.
-fn bool_pair(
+pub(crate) fn bool_pair(
     name: &'static str,
     long: &'static str,
     no_long: &'static str,
@@ -175,7 +181,7 @@ fn bool_pair(
     ]
 }
 
-fn flag_value(m: &ArgMatches, name: &str, default: bool) -> bool {
+pub(crate) fn flag_value(m: &ArgMatches, name: &str, default: bool) -> bool {
     let no = match name {
         "prior" => "no-prior",
         _ => "no-pair-decoding",
@@ -190,7 +196,7 @@ fn flag_value(m: &ArgMatches, name: &str, default: bool) -> bool {
 }
 
 /// `json.loads(out.read_text()) if out.exists() else {}`.
-fn read_results(out: &Path) -> Result<PyVal> {
+pub(crate) fn read_results(out: &Path) -> Result<PyVal> {
     if out.exists() {
         loads(&std::fs::read_to_string(out)?)
             .with_context(|| format!("{} is not JSON", out.display()))
@@ -199,7 +205,7 @@ fn read_results(out: &Path) -> Result<PyVal> {
     }
 }
 
-fn write_results(out: &Path, v: &PyVal) -> Result<()> {
+pub(crate) fn write_results(out: &Path, v: &PyVal) -> Result<()> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
@@ -208,22 +214,37 @@ fn write_results(out: &Path, v: &PyVal) -> Result<()> {
 }
 
 /// A [`Pipeline`] from checkpoints plus `pipeline:` / `tracker:` keys (a config built in memory).
-fn pipeline(
+pub(crate) fn pipeline(
     detector: &str,
     pose: &str,
     pipeline_keys: serde_json::Value,
     tracker_keys: serde_json::Value,
 ) -> Result<Pipeline> {
+    pipeline_on(detector, pose, pipeline_keys, tracker_keys, "auto")
+}
+
+/// [`pipeline`] on a `device` (`PosePipeline(..., device=device)`): `cpu`, or `auto` / `mps` for the
+/// GPU when this build has one.
+pub(crate) fn pipeline_on(
+    detector: &str,
+    pose: &str,
+    pipeline_keys: serde_json::Value,
+    tracker_keys: serde_json::Value,
+    device: &str,
+) -> Result<Pipeline> {
     let doc = serde_json::json!({
         "checkpoints": {"detector": detector, "pose": pose},
         "pipeline": pipeline_keys,
         "tracker": tracker_keys,
+        "device": device,
     });
     Pipeline::from_config(&Config::parse(&doc.to_string(), &[])?)
 }
 
 /// `load_model(path)`: a network and its config from a checkpoint.
-fn load_model(path: &str) -> Result<(Model, crate::models::config::ModelConfig, ModelKind)> {
+pub(crate) fn load_model(
+    path: &str,
+) -> Result<(Model, crate::models::config::ModelConfig, ModelKind)> {
     let (cfg, kind, weights) =
         crate::models::load(Path::new(path)).with_context(|| format!("cannot read {path}"))?;
     let model = Model::build(kind, &cfg, &weights)
@@ -231,7 +252,7 @@ fn load_model(path: &str) -> Result<(Model, crate::models::config::ModelConfig, 
     Ok((model, cfg, kind))
 }
 
-fn stem(p: &str) -> String {
+pub(crate) fn stem(p: &str) -> String {
     Path::new(p)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -365,7 +386,7 @@ fn consistent_keypoints(
     Ok((kp, ok, conf))
 }
 
-fn mean(v: &[f64]) -> f64 {
+pub(crate) fn mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len() as f64
 }
 
@@ -866,7 +887,7 @@ fn real_command() -> Command {
         )
 }
 
-fn num(r: &PyVal, k: &str) -> f64 {
+pub(crate) fn num(r: &PyVal, k: &str) -> f64 {
     r.get(k).and_then(PyVal::as_f64).unwrap_or(f64::NAN)
 }
 
@@ -1094,13 +1115,6 @@ pub fn real_tracking(m: &ArgMatches) -> Result<()> {
         if !wanted.iter().any(|w| w == name) {
             continue;
         }
-        if embedder == "color" {
-            println!(
-                "{name}: unsupported: the HSV colour-histogram embedder \
-                 (tracking/tracker.py:ColorHistogramEmbedder) is not ported"
-            );
-            continue;
-        }
         let pipe = pipeline(
             det,
             pose,
@@ -1109,14 +1123,17 @@ pub fn real_tracking(m: &ArgMatches) -> Result<()> {
         )?;
         let mut per = Vec::new();
         for v in &videos {
-            let (frames, fps) = crate::data::images::read_frames(v, Some(max_frames), 1)?;
-            let out = pipe.run(&frames, None, fps.unwrap_or(30.0))?;
+            // `cv2.VideoCapture` reads colour frames; `pipe.track` sees them as they are.
+            let frames: Vec<Bgr> = crate::data::video::VideoReader::open(v, Some(max_frames))?
+                .collect::<Result<_>>()?;
+            let out = pipe.track(frames.iter().cloned().map(Ok), None)?;
             let tracks: Vec<(Vec<usize>, Vec<f64>)> = out
                 .tracks
                 .values()
                 .map(|t| (t.frames.clone(), t.boxes.clone()))
                 .collect();
-            per.push(tracking_score(&tracks, &frames, min_run));
+            let grey: Vec<GrayF> = frames.iter().map(bgr_to_gray).collect();
+            per.push(tracking_score(&tracks, &grey, min_run));
         }
         let col = |k: &str| -> Vec<f64> { per.iter().map(|p| num(p, k)).collect() };
         let purity: Vec<f64> = col("purity").into_iter().filter(|v| !v.is_nan()).collect();
@@ -1170,17 +1187,42 @@ fn find_checkpoint(runs: &Path, name: &str) -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
-/// `eval benchmark`: `cli/evaluate/benchmark.py:run`, for the stages that need no rendered frames.
+/// `eval benchmark`: `cli/evaluate/benchmark.py:run`. The stages that need the detector and the pose
+/// network (detection, pose, tracking, multiview, throughput) are skipped, with a message, when
+/// `runs/` holds neither checkpoint; Python stops with an error there.
 pub fn benchmark(m: &ArgMatches) -> Result<()> {
+    use crate::eval::benchmark as b;
     let runs = PathBuf::from(s(m, "runs").unwrap_or("runs"));
     let out = PathBuf::from(s(m, "out").unwrap_or("results"));
     std::fs::create_dir_all(&out)?;
+    let quick = m.get_flag("quick");
+    let n = if quick { 60 } else { 200 };
+    let size = (320, 256);
+    let path_of =
+        |name: &str| find_checkpoint(&runs, name).map(|p| p.to_string_lossy().into_owned());
+    let (det, pose) = (path_of("detector"), path_of("pose"));
     let mut r = PyVal::dict();
-    for stage in ["detection", "pose", "tracking", "multiview", "throughput"] {
-        println!(
-            "{stage}... unsupported: scored on frames drawn by src/animalpose/data/synthetic.py:render, \
-             which is not ported"
-        );
+    let mut pipe = match (&det, &pose) {
+        (Some(d), Some(p)) => Some(pipeline(
+            d,
+            p,
+            serde_json::json!({}),
+            serde_json::json!({"max_animals": null}),
+        )?),
+        _ => {
+            println!(
+                "detection, pose, tracking, multiview, throughput... skipped: {} holds no \
+                 detector and pose checkpoint (.safetensors or .pt)",
+                runs.display()
+            );
+            None
+        }
+    };
+    if let Some(p) = &pipe {
+        println!("detection...");
+        r.set("detection", b::eval_detection(p, n, size)?);
+        println!("pose...");
+        r.set("pose", b::eval_pose(p, n, size)?);
     }
     for (key, name, dims) in [
         ("temporal2d", "temporal", 2),
@@ -1201,6 +1243,42 @@ pub fn benchmark(m: &ArgMatches) -> Result<()> {
             let (model, cfg, _) = load_model(&path.to_string_lossy())?;
             r.set(key, eval_behavior(&model, &cfg.classes(), dims, 8, 128)?);
         }
+    }
+    if let (Some(p), Some(d), Some(ps)) = (pipe.as_mut(), &det, &pose) {
+        let videos = if quick { 2 } else { 4 };
+        println!("tracking...");
+        r.set(
+            "tracking_model_embedding",
+            b::eval_tracking(p, videos, 300, 3)?,
+        );
+        p.cfg.embedder = "color".into();
+        r.set(
+            "tracking_color_histogram",
+            b::eval_tracking(p, videos, 300, 3)?,
+        );
+        p.cfg.embedder = "model".into();
+        println!("multiview...");
+        let tmp3 = match path_of("temporal3d") {
+            Some(path) => Some(load_model(&path)?.0),
+            None => None,
+        };
+        r.set("multiview", b::eval_multiview(p, tmp3, 150, 2)?);
+        let mut timed: Vec<PyVal> = Vec::new();
+        for dev in strings(m, "devices") {
+            let tp = pipeline_on(d, ps, serde_json::json!({}), serde_json::json!({}), &dev)?;
+            let name = if crate::tensor::gpu_active() {
+                "mps"
+            } else {
+                "cpu"
+            };
+            if !timed
+                .iter()
+                .any(|t| t.get("device").and_then(PyVal::as_str) == Some(name))
+            {
+                timed.push(b::throughput(&tp, name, 30, size)?);
+            }
+        }
+        r.set("throughput", PyVal::List(timed));
     }
     std::fs::write(out.join("benchmark.json"), r.dumps_indent(2))?;
     let md = to_markdown(&r);

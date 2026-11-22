@@ -1,6 +1,6 @@
 //! `animalpose eval behavior-sessions` and `animalpose export safetensors|import-safetensors` end to
-//! end, on a checkpoint and session files written here; the checks without a Rust harness refuse to
-//! run by name.
+//! end, on a checkpoint and session files written here; the check without a Rust harness
+//! (`real-tracks`) refuses to run by name.
 
 use animalpose::data::pyjson::{loads, PyVal};
 use animalpose::data::sessions::{write_npz, NpyArray, NpyData, IGNORE};
@@ -22,6 +22,10 @@ fn run(args: &[&str]) -> anyhow::Result<()> {
 }
 
 fn session(path: &Path, labels: &[i64]) {
+    session_of(path, labels, "group_a", "top");
+}
+
+fn session_of(path: &Path, labels: &[i64], animal: &str, view: &str) {
     let t = labels.len();
     let k = 25;
     let coords: Vec<f32> = (0..t * k * 2)
@@ -42,8 +46,8 @@ fn session(path: &Path, labels: &[i64]) {
             ("conf", &arr(vec![t, k], NpyData::Float(vec![0.9; t * k]))),
             ("labels", &arr(vec![t], NpyData::Int(labels.to_vec()))),
             ("fps", &arr(vec![], NpyData::Float(vec![15.0]))),
-            ("animal", &text("group_a")),
-            ("view", &text("top")),
+            ("animal", &text(animal)),
+            ("view", &text(view)),
             ("label_names", &arr(vec![names.len()], NpyData::Text(names))),
         ],
     )
@@ -195,10 +199,106 @@ fn a_checkpoint_survives_safetensors_and_pt_round_trips() {
 
 #[test]
 fn checks_without_a_rust_harness_refuse_by_name() {
-    for check in ["rat7m-3d", "mirror-paws", "blur", "behavior-loao"] {
-        let err = run(&["eval", check, "--anything", "x"]).unwrap_err();
-        assert!(format!("{err}").starts_with("unsupported:"), "{err}");
-    }
+    let err = run(&["eval", "real-tracks", "--anything", "x"]).unwrap_err();
+    assert!(format!("{err}").starts_with("unsupported:"), "{err}");
+    // `behavior-loao` reads session directories; the DLC (HDF5) root it defaults to is refused.
+    let err = run(&["eval", "behavior-loao", "--tag", "x"]).unwrap_err();
+    assert!(format!("{err}").starts_with("unsupported:"), "{err}");
     let err = run(&["export", "models", "--pose", "p.pt"]).unwrap_err();
     assert!(format!("{err}").contains("torch.onnx"), "{err}");
+}
+
+/// `eval behavior-loao --root none --session-dirs ...`: one training run per held-out animal, the
+/// held-out animal scored per view, summaries per data source.
+#[test]
+fn behavior_loao_trains_one_fold_per_animal() {
+    let dir = tmp("eval-loao");
+    let labels: Vec<i64> = (0..60).map(|t| 1 + (t / 10) % 3).collect();
+    for (src, animal, view) in [
+        ("mit", "m1", "side"),
+        ("mit", "m2", "side"),
+        ("abode", "c1", "top"),
+    ] {
+        std::fs::create_dir_all(dir.join(src)).unwrap();
+        session_of(
+            &dir.join(src).join(format!("{animal}.npz")),
+            &labels,
+            animal,
+            view,
+        );
+    }
+    let config = dir.join("behavior.yaml");
+    std::fs::write(
+        &config,
+        "device: cpu\n\
+         model: {num_keypoints: 25, dims: 2, hidden: 16, classes: [resting, walking, rearing, grooming, eating, other]}\n\
+         data: {window: 16, species: [mouse], real_fraction: 1.0, pool_sims: 1, pool_frames: 60}\n\
+         train: {steps: 2, batch_size: 2, log_every: 0, workers: 0}\n",
+    )
+    .unwrap();
+    let out = dir.join("loao.json");
+    let (mit, abode) = (dir.join("mit"), dir.join("abode"));
+    run(&[
+        "eval",
+        "behavior-loao",
+        "--config",
+        config.to_str().unwrap(),
+        "--root",
+        "none",
+        "--session-dirs",
+        mit.to_str().unwrap(),
+        abode.to_str().unwrap(),
+        "--prob-smooth",
+        "1,5",
+        "--no-prior",
+        "--tag",
+        "t",
+        "--out",
+        out.to_str().unwrap(),
+        "train.seed=3",
+    ])
+    .unwrap();
+    let all = loads(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let res = all.get("t").unwrap();
+    let keys = |v: &PyVal| -> Vec<String> {
+        match v {
+            PyVal::Dict(d) => d.iter().map(|(k, _)| k.clone()).collect(),
+            _ => Vec::new(),
+        }
+    };
+    assert_eq!(
+        keys(res),
+        [
+            "summary",
+            "folds",
+            "config",
+            "overrides",
+            "smooth",
+            "protocols"
+        ]
+    );
+    assert_eq!(keys(res.get("folds").unwrap()), ["c1", "m1", "m2"]);
+    assert_eq!(keys(res.get("folds").unwrap().get("m1").unwrap()), ["side"]);
+    let fold = res
+        .get("folds")
+        .unwrap()
+        .get("c1")
+        .unwrap()
+        .get("top")
+        .unwrap();
+    assert_eq!(keys(fold), ["raw", "smooth5"]);
+    let shared = fold.get("raw").unwrap().get("shared4").unwrap();
+    assert_eq!(shared.get("n_frames").unwrap().as_f64(), Some(60.0));
+    assert!(shared.get("confusion").is_some());
+    let summary = keys(res.get("summary").unwrap());
+    assert_eq!(summary[0], "abode/shared4/raw");
+    assert!(
+        summary.contains(&"mit/labelled5/smooth5".to_string()),
+        "{summary:?}"
+    );
+    let mit_raw = res.get("summary").unwrap().get("mit/shared4/raw").unwrap();
+    assert_eq!(mit_raw.get("n_animal_views").unwrap().as_f64(), Some(2.0));
+    assert_eq!(res.get("overrides").unwrap().dumps(), r#"["train.seed=3"]"#);
+    assert!(matches!(res.get("smooth"), Some(PyVal::None)));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

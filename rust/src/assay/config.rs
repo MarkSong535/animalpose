@@ -32,16 +32,39 @@ pub struct Contact {
     pub merge_gap_s: f64,
 }
 
+/// The `social` module: the test animal investigating a cup, seen from above (or in 3D).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Social {
+    /// Nose-to-cup distance that starts an investigation, from the nose to the cup's wire (BL).
+    /// 0.25 BL is about 2 cm for an adult mouse, the usual sniffing zone around the cup.
+    pub dist_bl: f64,
+    /// An investigation ends above `dist_bl * exit_factor`.
+    pub exit_factor: f64,
+    /// Largest angle between the head (head centre to nose) and the direction to the cup (degrees).
+    pub facing_deg: f64,
+    pub min_bout_s: f64,
+    pub merge_gap_s: f64,
+    /// The cup holding the stranger (`L`, `R`, …); empty finds it from the tracks under the cups.
+    pub occupied: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cage {
-    /// Share of side frames a caged animal must be seen in for its cup to count as occupied.
+    /// Share of frames a caged animal must be seen in for its cup to count as occupied.
     pub occupied_frac: f64,
     /// Smallest caged-nose confidence.
     pub kp_conf: f64,
     /// Smallest confidence of each caged ear.
     pub ear_conf: f64,
-    /// Share of its frames a side track must spend inside a cup to be that cup's animal.
+    /// Share of its frames a track must spend inside a cup to be that cup's animal.
     pub inside_frac: f64,
+    /// Side view: a pixel of a cup's interior is dark below this share of the median grey of the
+    /// cup's outline around it.
+    pub dark_rel: f64,
+    /// Side view: a cup holds an animal when the median dark share of its interior is above this.
+    pub occupied_dark: f64,
+    /// Side-view frames sampled across the video for that median.
+    pub frames: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -150,6 +173,17 @@ pub struct Arena {
     pub model_sha256: Option<String>,
 }
 
+/// The learned classifier ([`super::learned`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Learned {
+    /// Use it for `social` and `grooming` when the cups are set; the rules stay as `*_rule`.
+    pub enabled: bool,
+    /// A model file; empty uses the built-in three-chamber model.
+    pub model: Option<std::path::PathBuf>,
+    /// Also write the window features of every frame (`learned_features.csv`), for training.
+    pub export: bool,
+}
+
 /// The experiment setup: its modules, their priorities and every threshold.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AssayConfig {
@@ -162,6 +196,7 @@ pub struct AssayConfig {
     /// Valid 3D share needed for 3D-based states.
     pub min_valid3d: f64,
     pub contact: Contact,
+    pub social: Social,
     pub cage: Cage,
     pub maze: Maze,
     pub openfield: OpenField,
@@ -172,6 +207,7 @@ pub struct AssayConfig {
     pub arena: Arena,
     pub zones: Zones,
     pub cups: Vec<Cup>,
+    pub learned: Learned,
 }
 
 /// The `zones` module: named regions of the arena.
@@ -187,7 +223,7 @@ pub const PRESETS: [(&str, &[&str]); 4] = [
     ("plus_maze", &["plus_maze", "grooming", "rearing"]),
     (
         "three_chamber",
-        &["contact", "zones", "grooming", "rearing"],
+        &["contact", "social", "zones", "grooming", "rearing"],
     ),
     ("grooming", &["zones", "grooming", "rearing"]),
 ];
@@ -251,11 +287,22 @@ impl AssayConfig {
                 min_bout_s: f("contact.min_bout_s", 0.2),
                 merge_gap_s: f("contact.merge_gap_s", 0.2),
             },
+            social: Social {
+                dist_bl: f("social.dist_bl", 0.25),
+                exit_factor: f("social.exit_factor", 1.5),
+                facing_deg: f("social.facing_deg", 60.0),
+                min_bout_s: f("social.min_bout_s", 0.2),
+                merge_gap_s: f("social.merge_gap_s", 0.2),
+                occupied: cfg.str_at("assay.social.occupied", "").trim().to_owned(),
+            },
             cage: Cage {
                 occupied_frac: f("cage.occupied_frac", 0.20),
                 kp_conf: f("cage.kp_conf", 0.5),
                 ear_conf: f("cage.ear_conf", 0.3),
                 inside_frac: f("cage.inside_frac", 0.5),
+                dark_rel: f("cage.dark_rel", 0.5),
+                occupied_dark: f("cage.occupied_dark", 0.28),
+                frames: cfg.usize_at("assay.cage.frames", 200),
             },
             maze: Maze {
                 bg_frames: cfg.usize_at("assay.maze.bg_frames", 200),
@@ -324,6 +371,14 @@ impl AssayConfig {
                 dwell_s: f("zones.dwell_s", 0.2),
             },
             cups,
+            learned: Learned {
+                enabled: cfg.bool_at("assay.learned.enabled", true),
+                model: Some(cfg.str_at("assay.learned.model", ""))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from),
+                export: cfg.bool_at("assay.learned.export", false),
+            },
         }
     }
 

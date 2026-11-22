@@ -270,6 +270,15 @@ pub(crate) const SECTIONS: &[(&str, &[Field])] = &[
                 5.0,
                 60.0,
             ),
+            boolean("assay.learned.enabled", "Learned Social and Grooming", true),
+            float(
+                "assay.social.dist_bl",
+                "Investigation Distance (BL)",
+                0.0,
+                1.0,
+                0.05,
+                0.25,
+            ),
             float(
                 "assay.groom.speed_bl_s",
                 "Grooming Speed (BL/s)",

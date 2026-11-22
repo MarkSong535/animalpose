@@ -185,6 +185,8 @@ pub struct ArenaModel {
 }
 
 impl ArenaModel {
+    /// An arena checkpoint: the `.pt` of `animalpose train arena` (Python) or the `.safetensors`
+    /// of the Rust `animalpose train arena` — [`models::load`] reads both.
     pub fn load(path: &Path) -> Result<Self> {
         let (cfg, kind, weights) =
             models::load(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -193,23 +195,32 @@ impl ArenaModel {
             "{} holds a {kind} network, not an arena detector",
             path.display()
         );
+        Self::from_parts(&cfg, &weights, &path.display().to_string())
+    }
+
+    /// The detector from a model config (with its `arena` entry) and weights already in memory,
+    /// e.g. a network being trained; `origin` names them in errors.
+    pub fn from_parts(
+        cfg: &models::config::ModelConfig,
+        weights: &models::weights::Weights,
+        origin: &str,
+    ) -> Result<Self> {
         let def: ArenaDef = serde_json::from_value(
             cfg.extra
                 .get("arena")
                 .cloned()
-                .with_context(|| format!("{} carries no arena definition", path.display()))?,
+                .with_context(|| format!("{origin} carries no arena definition"))?,
         )
-        .with_context(|| format!("the arena definition in {} is not valid", path.display()))?;
+        .with_context(|| format!("the arena definition in {origin} is not valid"))?;
         def.check()?;
         ensure!(
             def.points.len() == cfg.num_keypoints(),
-            "{}: {} arena points but {} network outputs",
-            path.display(),
+            "{origin}: {} arena points but {} network outputs",
             def.points.len(),
             cfg.num_keypoints()
         );
-        let model = Model::build(ModelKind::Arena, &cfg, &weights)
-            .with_context(|| format!("cannot build the arena network of {}", path.display()))?;
+        let model = Model::build(ModelKind::Arena, cfg, weights)
+            .with_context(|| format!("cannot build the arena network of {origin}"))?;
         let Model::Pose(net) = &model else {
             bail!("an arena network is a pose network");
         };
@@ -407,10 +418,12 @@ fn convex(q: &[Pt], min_area: f64) -> bool {
 }
 
 /// Open and closed arms (zones of kind `open_arm` / `closed_arm`, each `[inner, end, end, inner]`
-/// around a `center` zone) checked against the walls in the video: closed arms show wall edges
-/// along them. When the arms the definition calls open have the stronger walls by
-/// `maze.wall_ratio`, the kinds are swapped; when neither side wins, the definition's kinds stay
-/// and the returned note says the walls were unclear.
+/// around a `center` zone) checked against the walls in the video: beside a closed arm stand its
+/// walls, made of the arm's material, beside an open arm lies the room ([`beside_score`]). Edges
+/// do not tell them apart: an open arm raised over a dark floor has the sharpest edges of all.
+/// When the arms the definition calls open look walled by `maze.wall_ratio`, the kinds are
+/// swapped; when neither side wins, the definition's kinds stay and the returned note says the
+/// walls were unclear.
 fn confirm_arms(
     zones: &mut [Zone],
     background: &Image,
@@ -429,13 +442,7 @@ fn confirm_arms(
         center.polygon.0.iter().map(|p| p[0]).sum::<f64>() / n,
         center.polygon.0.iter().map(|p| p[1]).sum::<f64>() / n,
     ];
-    let enhanced = super::maze::blur5(&super::maze::clahe(
-        background,
-        maze.clahe_clip,
-        maze.clahe_tiles,
-    ));
-    let values: Vec<f64> = enhanced.pixels.iter().map(|p| f64::from(*p)).collect();
-    let (gx, gy) = super::maze::sobel(&values, enhanced.width as usize, enhanced.height as usize);
+    let blurred = super::maze::blur5(background);
     let (mut open, mut closed) = (Vec::new(), Vec::new());
     for &i in &arms {
         let p = &zones[i].polygon.0;
@@ -451,7 +458,7 @@ fn confirm_arms(
         let along = [(end[0] - c[0]) / len, (end[1] - c[1]) / len];
         let from = (inner[0] - c[0]) * along[0] + (inner[1] - c[1]) * along[1];
         let width = (p[1][0] - p[2][0]).hypot(p[1][1] - p[2][1]);
-        let s = super::maze::wall_score(&enhanced, &gx, &gy, c, along, from, len, width);
+        let s = beside_score(&blurred, c, along, from, len, width);
         scores.insert(zones[i].name.clone(), s);
         if zones[i].kind == "closed_arm" {
             closed.push(s);
@@ -462,7 +469,7 @@ fn confirm_arms(
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     let (o, cl) = (mean(&open), mean(&closed));
     let evidence = o.max(cl);
-    if evidence.is_nan() || evidence <= 0.0 {
+    if evidence.is_nan() || evidence <= 0.0 || o.is_nan() || cl.is_nan() {
         Some("no wall evidence along the arms; arms as defined".into())
     } else if cl >= maze.wall_ratio * o {
         None
@@ -483,9 +490,88 @@ fn confirm_arms(
     }
 }
 
+/// How much the strips beside an arm look like the arm rather than the room, in `0..=1`: about 1
+/// beside a closed arm (its walls are the arm's material), about 0 beside an open arm (the room).
+/// Three strips along the arm, from `from` to `to` (distances from `c` along `along`): its floor
+/// (within 0.35 widths of its axis), beside it (0.1 to 0.6 widths past its edge, both sides), and
+/// the room (2 to 3 widths past its edge); the score is
+/// `|beside − room| / (|beside − floor| + |beside − room|)`, NaN when a strip is empty.
+pub(crate) fn beside_score(img: &Image, c: Pt, along: Pt, from: f64, to: f64, w: f64) -> f64 {
+    let across = [-along[1], along[0]];
+    let (lo, hi) = (from.min(to), from.max(to));
+    let half = w / 2.0;
+    let reach = hi.abs().max(lo.abs()) + half + 3.0 * w;
+    let (width, height) = (img.width as usize, img.height as usize);
+    let (x0, x1) = (
+        (c[0] - reach).floor().max(0.0) as usize,
+        ((c[0] + reach).ceil().max(0.0) as usize).min(width),
+    );
+    let (y0, y1) = (
+        (c[1] - reach).floor().max(0.0) as usize,
+        ((c[1] + reach).ceil().max(0.0) as usize).min(height),
+    );
+    let mut sum = [0.0f64; 3];
+    let mut count = [0usize; 3];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let (dx, dy) = (x as f64 + 0.5 - c[0], y as f64 + 0.5 - c[1]);
+            let s = dx * along[0] + dy * along[1];
+            if s < lo || s > hi {
+                continue;
+            }
+            let r = (dx * across[0] + dy * across[1]).abs();
+            let strip = if r < 0.35 * w {
+                0
+            } else if r >= half + 0.1 * w && r <= half + 0.6 * w {
+                1
+            } else if r >= half + 2.0 * w && r <= half + 3.0 * w {
+                2
+            } else {
+                continue;
+            };
+            sum[strip] += f64::from(img.pixels[y * width + x]);
+            count[strip] += 1;
+        }
+    }
+    if count.contains(&0) {
+        return f64::NAN;
+    }
+    let [floor, beside, room] = [0, 1, 2].map(|i| sum[i] / count[i] as f64);
+    let (d_floor, d_room) = ((beside - floor).abs(), (beside - room).abs());
+    d_room / (d_floor + d_room + 1e-9)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A raised maze over a dark floor: the walled arms (north–south) have bright walls beside
+    /// them, the open arms (east–west) have the dark room. The strongest edges are the open arms',
+    /// yet the walls decide: the definition (north–south closed) stands.
+    #[test]
+    fn walls_beside_an_arm_mark_it_closed_even_when_open_arms_have_sharper_edges() {
+        let (w, h) = (200usize, 200usize);
+        let mut px = vec![30u8; w * h];
+        let mut paint = |x0: usize, x1: usize, y0: usize, y1: usize, v: u8| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    px[y * w + x] = v;
+                }
+            }
+        };
+        // Open arms: a bright strip 10 px wide across the middle.
+        paint(10, 190, 95, 105, 230);
+        // Closed arms: floor 10 px wide with walls 6 px wide either side.
+        paint(89, 95, 10, 190, 210);
+        paint(105, 111, 10, 190, 210);
+        paint(95, 105, 10, 190, 200);
+        let img = Image::from_pixels(w as u32, h as u32, px).unwrap();
+        let c = [100.0, 100.0];
+        let north = beside_score(&img, c, [0.0, -1.0], 10.0, 85.0, 10.0);
+        let east = beside_score(&img, c, [1.0, 0.0], 10.0, 85.0, 10.0);
+        assert!(north > 0.8, "walled arm {north}");
+        assert!(east < 0.2, "open arm {east}");
+    }
 
     fn plus_def() -> ArenaDef {
         serde_json::from_str(

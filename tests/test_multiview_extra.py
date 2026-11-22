@@ -507,3 +507,25 @@ def test_the_multi_view_run_can_score_behaviour_in_three_dimensions(nets):
         assert np.allclose(animal["behavior_probs"].sum(1), 1.0, atol=1e-4)
         assert np.array_equal(animal["behavior"], animal["behavior_probs"].argmax(-1))
         assert animal["behavior"].shape == (n,)
+
+
+def test_with_cups_the_side_view_follows_the_top_views_animals(nets):
+    """Cups (here empty, in a corner) switch fusion to the top view's identities: every other view's
+    tracks are rebuilt to follow the top view's animals before triangulation."""
+    sim = simulate(2, 12, "rat", seed=11)
+    cams = make_cameras(sim.arena_cm, ("top", "side"), size=(160, 128))
+    views = [render_video(sim, c, seed=i) for i, c in enumerate(cams)]
+    fns = [lambda t, img, fr=fr: (fr[t].boxes[fr[t].present], np.full(int(fr[t].present.sum()), 0.9))
+           for fr in views]
+    a = sim.arena_cm
+    cup = (0.98 * a, 0.98 * a, 0.005 * a, 0.05 * a)
+    mv = MultiViewPipeline(_pipe(nets, embedder="color", kp_conf_thresh=0.0), cams, fusion_max_cost=1e9,
+                           reproj_thresh=1e9, max_animals=2, cups=[cup])
+    res = mv.run([[f.image for f in frames] for frames in views], fns)
+    ids = res["identities"]
+    top = {tid: g for (v, tid), g in ids.items() if v == 0}
+    assert top and len(set(top.values())) == len(top)  # each top-view animal is its own identity
+    side = {tid for (v, tid) in ids if v == 1}
+    assert side & set(top)  # side tracks carry the ids of the top-view animals they follow
+    assert all(ids[(1, tid)] == top[tid] for tid in side & set(top))
+    assert any(np.isfinite(a["keypoints3d"]).any() for a in res["animals"].values())
